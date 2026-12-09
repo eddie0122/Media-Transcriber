@@ -1,0 +1,9 @@
+.git
+.aaagent
+media
+data
+inference
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/*.pyc
