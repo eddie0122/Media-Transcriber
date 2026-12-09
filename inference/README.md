@@ -5,6 +5,9 @@ Small FastAPI service that runs **Cohere Transcribe 2** (2B) through
 It transcribes Korean, English, Japanese and Chinese audio and returns text
 with segment and word timestamps.
 
+This service is one half of the backend; the Dockerised API and the end-to-end
+quick start are described in the [root README](../README.md).
+
 ## Why it runs natively (not in Docker)
 
 Docker on macOS cannot pass the Metal GPU through to containers, so the model
@@ -25,10 +28,17 @@ The first run downloads the model (~4.3 GB) from Hugging Face and loads it.
 
 ```bash
 ./run.sh
+# or, from the repository root:
+make inference
 ```
 
 The script creates `.venv` if it is missing, installs `requirements.txt` and
-starts uvicorn. It works from any current directory.
+starts uvicorn. It works from any current directory. Wait for
+`curl -s localhost:8765/health` to report `"loaded": true` before sending work.
+
+The Docker API from the root `docker-compose.yml` calls this service at
+`http://host.docker.internal:8765`; `scripts/e2e.sh` (or `make e2e`) exercises
+the whole path.
 
 Environment variables:
 
@@ -85,6 +95,8 @@ timestamps are disabled or unavailable (the reason is then listed in
 ```bash
 .venv/bin/python -m pytest -q                       # fast tests, no model needed
 RUN_MODEL_TESTS=1 .venv/bin/python -m pytest -q tests/test_model_smoke.py
+# or both suites from the repository root:
+make test
 ```
 
 The opt-in smoke test extracts the first 60 s of `../media/meeting_korean.mp4`
