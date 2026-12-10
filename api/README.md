@@ -6,6 +6,8 @@ accepts uploads, extracts audio with `ffmpeg`, queues jobs in SQLite, calls
 SRT and WebVTT transcripts.
 
 See the [root README](../README.md) for the full architecture and quick start.
+The easiest way to use the system is `./transcribe.sh` there, which starts this
+container and the inference service for you.
 
 ## Run
 

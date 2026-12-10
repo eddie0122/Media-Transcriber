@@ -6,7 +6,9 @@ It transcribes Korean, English, Japanese and Chinese audio and returns text
 with segment and word timestamps.
 
 This service is one half of the backend; the Dockerised API and the end-to-end
-quick start are described in the [root README](../README.md).
+quick start are described in the [root README](../README.md). The easiest way
+to use the whole system is `./transcribe.sh` there, which starts this service
+and the Docker API for you.
 
 ## Why it runs natively (not in Docker)
 

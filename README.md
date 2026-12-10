@@ -1,16 +1,200 @@
 # Media Transcriber
 
-Backend-only transcription service for **Korean, English, Japanese and Chinese**
-built on **Cohere Transcribe 2** (2B). It accepts audio or video uploads,
-runs the model on the Apple Silicon GPU through MLX, and returns transcripts as
-JSON, plain text, SRT or WebVTT.
+Backend-only transcription for **Korean, English, Japanese and Chinese**,
+built on **Cohere Transcribe 2** (2B) running on the Apple Silicon GPU through
+MLX. The fastest way to use it is one command, `./transcribe.sh`: it starts the
+backend, transcribes your files and saves the transcripts. The same backend is
+available as an HTTP job API; there is no UI.
 
-There is no UI: upload with `curl`, your own client or the job API.
+## Quick start
+
+Prerequisites: an Apple Silicon Mac, Docker Desktop or
+[OrbStack](https://orbstack.dev) running, and Python 3.11+ on the host.
+
+```bash
+./transcribe.sh media/meeting_korean.mp4
+```
+
+The transcripts land in `./transcripts/meeting_korean.txt` and
+`./transcripts/meeting_korean.srt`. The first run downloads the model
+(~4.3 GB) and starts the native inference service and the Docker API; both are
+left running, so the next run takes seconds instead of minutes.
+
+Real output on a Mac mini M4, with the services stopped (`docker compose` also
+prints container lifecycle lines to stderr, not shown here):
+
+```console
+$ ./transcribe.sh -l ko media/meeting_korean.mp4
+starting inference service (first run downloads ~4.3 GB) ...
+  .. ready (4s)
+starting the Docker API ...
+  waiting for the API . ready (2s)
+▶ media/meeting_korean.mp4 (language=ko)
+  job 4c893df631e34b0ebe66d6d55306a257 queued
+  [0s] processing
+  [33s] completed
+  ✓ wrote ./transcripts/meeting_korean.txt
+  ✓ wrote ./transcripts/meeting_korean.srt
+  done in 34s (media 718.9s, 23.76x real time)
+services left running — stop them with ./transcribe.sh --stop
+```
+
+The first cue of the generated SRT:
+
+```srt
+1
+00:00:01,600 --> 00:00:03,760
+자 의석을 정돈해 주시기 바랍니다.
+```
+
+Run `./transcribe.sh --help` for the option summary, or read on for the full
+reference.
+
+## Using transcribe.sh
+
+```bash
+./transcribe.sh [options] <file> [<file> ...]
+```
+
+`transcribe.sh` must stay in the repository root; it finds the other files from
+its own location, so you can call it from any directory. Relative paths (input
+files and `--output`) are resolved against the current directory.
+
+### Options
+
+| Option              | Values                                   | Default        | Meaning |
+| ------------------- | ---------------------------------------- | -------------- | ------- |
+| `-l`, `--language`  | `ko`, `en`, `ja`, `zh`, `auto`           | `auto`         | Source language; `auto` detects it per file |
+| `-f`, `--format`    | comma list of `txt`, `srt`, `vtt`, `json`, or `all` | `txt,srt` | Transcript files to save (`all` = all four) |
+| `-o`, `--output`    | directory                                | `./transcripts` | Where to write the transcripts |
+| `-m`, `--mode`      | `verbatim`, `clean`                      | `verbatim`     | Keep every word, or punctuate and clean up the text |
+| `--no-timestamps`   | -                                        | off            | Skip word timestamps; SRT/VTT fall back to ~35 s segments |
+| `-p`, `--print`     | -                                        | off            | Also print the plain text transcript to stdout |
+| `--no-start`        | -                                        | off            | Fail instead of starting services that are down |
+| `--stop`            | -                                        | -              | Stop the inference service and the Docker API, then exit |
+| `-h`, `--help`      | -                                        | -              | Show the help text and exit |
+
+### Examples
+
+```bash
+# default: txt + srt in ./transcripts, language detected
+./transcribe.sh media/meeting_korean.mp4
+
+# fixed language
+./transcribe.sh -l ko media/meeting_korean.mp4
+
+# several files, all four formats, into out/ (they are processed one by one)
+./transcribe.sh -f all -o out a.mp4 b.m4a c.wav
+
+# cleaned-up text only
+./transcribe.sh -m clean -f txt talk.m4a
+
+# no word timestamps: SRT/VTT cues follow the model's ~35 s segments
+./transcribe.sh --no-timestamps -f srt long.mp4
+
+# print the transcript on stdout as well
+./transcribe.sh -p -f txt interview.m4a
+```
+
+`--print` writes the transcript to stdout, but progress lines are written to
+stdout too, so `-p` is for reading along, not for clean piping. The saved
+`.txt` file is the right input for other tools.
+
+### Output files
+
+| Format | Contents |
+| ------ | -------- |
+| `txt`  | The plain transcript in a single paragraph, without timestamps. |
+| `srt`  | SubRip subtitles: cues of at most 42 characters, split on word timestamps. |
+| `vtt`  | WebVTT subtitles with the same cues as the SRT. |
+| `json` | The full result: text, language, duration, segments with word timestamps, warnings, model and processing time. |
+
+With `--no-timestamps`, the JSON `words` arrays are empty and SRT/VTT use whole
+segments instead of word-sized cues. A `warnings` entry is added only when word
+timestamps were requested but the model could not provide them; the job still
+completes, with segment-level cues.
+
+A JSON transcript looks like this (truncated):
+
+```json
+{
+  "text": "자 의석을 정돈해 주시기 바랍니다. …",
+  "language": "ko",
+  "duration": 718.936,
+  "segments": [
+    {
+      "start": 0.0,
+      "end": 34.6,
+      "text": "자 의석을 정돈해 주시기 바랍니다. …",
+      "words": [{"word": "자", "start": 1.6, "end": 2.0}]
+    }
+  ],
+  "warnings": [],
+  "model": "mlx-community/cohere-transcribe-2.0-bf16",
+  "processing_seconds": 29.222
+}
+```
+
+Naming rules:
+
+- Each file is written to `<output>/<stem>.<ext>`, e.g.
+  `media/talk.mp4` becomes `./transcripts/talk.txt`.
+- The output directory is created if it does not exist.
+- Two inputs with the same stem in one run get a numeric suffix: `talk.txt`,
+  `talk-2.txt`, `talk-3.txt`.
+
+Every file becomes one API job. Files are processed sequentially, and a
+failure does not stop the remaining files: the run prints `2 succeeded, 1
+failed` and exits with status 1. Jobs whose transcripts were saved are deleted
+from the API afterwards, so finished jobs do not pile up in `./data`; a failed
+job is kept for inspection.
+
+### Services
+
+`transcribe.sh` starts what it needs and leaves it running:
+
+- The native inference service, detached through `inference/run.sh`, with its
+  output in `logs/inference.log` and its PID in `logs/inference.pid`.
+- The Docker API through `docker compose up -d api`. Docker Desktop or
+  OrbStack must already be running; the script only starts the container.
+
+Output that appears after a fresh start (`starting ... ready (Ns)`) is the
+startup wait. When the script had to start something it ends with
+`services left running — stop them with ./transcribe.sh --stop`.
+
+- `./transcribe.sh --stop` runs `docker compose down` and stops the inference
+  service (from the PID file, or by finding its uvicorn process on the
+  inference port). It is safe to run when nothing is up.
+- `./transcribe.sh --no-start` never starts anything: if a service is down the
+  script exits 1 with a hint.
+- The script waits for the inference model to finish loading, printing dots
+  and an elapsed time in brackets.
+
+One inference service at a time: a 16 GB machine should not hold two copies of
+the model.
+
+### Environment variables
+
+| Variable             | Default                  | Meaning |
+| -------------------- | ------------------------ | ------- |
+| `API_URL`            | `http://localhost:8000`  | API base URL. |
+| `INFERENCE_URL`      | `http://localhost:8765`  | Inference service base URL; `--stop` also uses its port to find the process. |
+| `TRANSCRIBE_TIMEOUT` | `3600`                   | Seconds to wait for one file before giving up. |
+| `START_TIMEOUT`      | `900` (inference), `180` (API) | One value that overrides both service start timeouts. |
+
+### Exit codes
+
+| Code | Meaning |
+| ---- | ------- |
+| `0`  | Every file was transcribed (also `--help` and `--stop`). |
+| `1`  | A file failed, a service was unreachable or could not start, or an input file does not exist. |
+| `2`  | Usage error: unknown option, invalid language/mode/format, or no input files. |
+| `130` | Interrupted with Ctrl-C. The job keeps running in the API and stays available for download. |
 
 ## Architecture
 
 ```
- client (curl, app)
+ transcribe.sh / curl / your app
         │  HTTP
         ▼
  ┌─────────────────────────────────────────┐
@@ -46,26 +230,10 @@ host GPU, and never inside Docker.
 The first start of the inference service downloads the model (~4.3 GB) from
 Hugging Face.
 
-## Quick start
+## Running the services manually
 
-### Easiest: transcribe.sh
-
-One command transcribes a file and saves the transcripts to `./transcripts`.
-It starts the native inference service and the Docker API when they are down
-(the first inference start downloads the ~4.3 GB model), and leaves them
-running so the next run is fast:
-
-```bash
-./transcribe.sh media/meeting_korean.mp4
-./transcribe.sh -l ko -f all -o out meeting.mp4 interview.m4a
-./transcribe.sh -p meeting.mp4      # also print the plain text transcript
-./transcribe.sh --stop              # stop the inference service and the Docker API
-```
-
-Run `./transcribe.sh --help` for all options (`--language`, `--format`,
-`--output`, `--mode`, `--no-timestamps`, `--print`, `--no-start`).
-
-The manual way, if you prefer two terminals:
+`./transcribe.sh` covers the normal case. To run the two services yourself,
+use two terminals:
 
 Terminal 1 - native inference service (creates `inference/.venv` on first run):
 
@@ -82,21 +250,8 @@ make up          # docker compose up -d --build api
 make logs        # follow the API logs
 ```
 
-Run the end-to-end check on the Korean sample (12-minute meeting):
-
-```bash
-make e2e         # scripts/e2e.sh media/meeting_korean.mp4 ko
-```
-
-Other entry points:
-
-```bash
-make test        # inference + api pytest suites (creates venvs if missing)
-make down        # stop the API container
-```
-
-Stop the inference service with `Ctrl-C` in its terminal. Run one inference
-service at a time: a 16 GB machine should not hold two copies of the model.
+Stop the inference service with `Ctrl-C` in its terminal, and the API with
+`make down`; `./transcribe.sh --stop` stops both at once.
 
 ## API
 
@@ -203,6 +358,38 @@ Inference service (native, see [`inference/README.md`](inference/README.md)):
 | `INFERENCE_HOST` | `127.0.0.1`                                | Bind host (used by `run.sh`)                   |
 | `INFERENCE_PORT` | `8765`                                     | Bind port (used by `run.sh`)                   |
 
+## Testing
+
+```bash
+make test      # inference and API pytest suites (creates the venvs if missing)
+```
+
+Currently 15 passed and 1 skipped in `inference/`, 46 passed in `api/`. No model
+is needed.
+
+The real-model smoke test runs the first 60 s of the sample through the actual
+MLX model:
+
+```bash
+cd inference
+RUN_MODEL_TESTS=1 .venv/bin/python -m pytest -q tests/test_model_smoke.py
+```
+
+The end-to-end check needs both services: run `./transcribe.sh` once (it leaves
+them running) or start them by hand with `make inference` + `make up`. It
+writes `out/meeting_korean.{json,txt,srt,vtt}`:
+
+```bash
+make e2e       # scripts/e2e.sh media/meeting_korean.mp4 ko
+```
+
+Character error rate against the video's embedded subtitle track:
+
+```bash
+ffmpeg -v error -i media/meeting_korean.mp4 -map 0:s:0 -f srt - > out/reference.srt
+python3 scripts/cer.py out/reference.srt out/meeting_korean.txt
+```
+
 ## Measured results
 
 Measured on a Mac mini M4 (16 GB) with OrbStack, the native MLX `bf16` model and
@@ -271,6 +458,30 @@ non-overlapping, increasing timestamps. First 10 cues of the `ko` run:
 참석 출석이 어렵다는 요청이 있어서 위원장이 간사와 협의하여 양해하였다는
 ```
 
+## Troubleshooting
+
+- **`error: Docker is not running — start OrbStack or Docker Desktop`**: start
+  Docker Desktop or OrbStack and rerun. `transcribe.sh` starts the API
+  container, but not the Docker engine itself.
+- **`error: the inference service exited while starting`** or **`did not finish
+  loading within 900s`**: the script prints the last 20 lines of
+  `logs/inference.log`; the full log is there. If the virtualenv looks broken,
+  delete `inference/.venv` and rerun - it is rebuilt on demand.
+- **The first run seems to hang**: the model (~4.3 GB) is downloading. The
+  startup line prints dots and elapsed time in brackets; raise `START_TIMEOUT`
+  on a slow connection.
+- **Port 8000 or 8765 already in use**: startup fails for that service. Find
+  the process with `lsof -nP -iTCP:8000 -sTCP:LISTEN` (or `8765`) and stop it.
+  The API port is mapped in `docker-compose.yml`; the inference port comes from
+  `INFERENCE_PORT`, and both `transcribe.sh` and the API container need a
+  matching `INFERENCE_URL` (compose passes its value through).
+- **`✗ job <id> failed: ...`**: the API reported a transcription error; the
+  job and its error stay available at `GET /v1/transcriptions/<id>`. Check the
+  API logs with `make logs`.
+- **Ctrl-C during a job**: prints `interrupted — job <id> keeps running in the
+  API`. The services stay up, so the finished result can still be downloaded;
+  `./transcribe.sh --stop` shuts the services down.
+
 ## Limitations
 
 - No speaker diarization: the transcript is one stream of text.
@@ -284,9 +495,12 @@ non-overlapping, increasing timestamps. First 10 cues of the `ko` run:
 
 ## Repository layout
 
+- `transcribe.sh` - one-command CLI: starts the services and saves transcripts.
 - `inference/` - native FastAPI + mlx-audio service (Apple Silicon GPU).
 - `api/` - Dockerised FastAPI gateway, job queue and subtitle rendering.
 - `scripts/e2e.sh` - end-to-end upload/poll/download check.
 - `scripts/cer.py` - character error rate against a reference transcript.
 - `docker-compose.yml`, `Makefile` - local orchestration.
 - `media/meeting_korean.mp4` - 12-minute Korean sample (not committed).
+- `transcripts/`, `logs/`, `out/`, `data/` - runtime output of the CLI, the
+  services and the e2e check (git-ignored).
