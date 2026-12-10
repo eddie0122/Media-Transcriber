@@ -72,6 +72,11 @@ Docker publishes; the API container itself always listens on 8000.
 | `INFERENCE_URL` | `http://localhost:8765` | Native inference service, used by `transcribe.sh` and `scripts/e2e.sh`. |
 | `MAX_UPLOAD_MB` | `2048` | Maximum upload size in MiB, passed to the API container. |
 | `PLUGIN_REPO_BASE_URL` | - | Optional absolute base for Jellyfin plugin download links (default: the address Jellyfin used). |
+| `TRANSLATION_BASE_URL` | `http://host.docker.internal:1234/v1` | OpenAI-compatible endpoint of the translation LLM, as seen from inside Docker (LM Studio by default). |
+| `TRANSLATION_MODEL` | `gemma-4-e4b` | Model name to request; empty disables translation. |
+| `TRANSLATION_API_KEY` | - | Optional bearer token for the translation endpoint. |
+| `TRANSLATION_BATCH_SIZE` | `25` | Subtitle lines sent per LLM request. |
+| `TRANSLATION_TIMEOUT_S` | `300` | Timeout for one LLM request, in seconds. |
 
 Precedence: variables already set in your shell win over `.env`, which wins
 over the defaults (`http://localhost:8000`). After changing `API_PORT`, the
@@ -101,6 +106,8 @@ files and `--output`) are resolved against the current directory.
 | `-m`, `--mode`      | `verbatim`, `clean`                      | `verbatim`     | Keep every word, or punctuate and clean up the text |
 | `--no-timestamps`   | -                                        | off            | Skip word timestamps; SRT/VTT fall back to ~35 s segments |
 | `-p`, `--print`     | -                                        | off            | Also print the plain text transcript to stdout |
+| `-t`, `--translate` | `ko`, `en`, `ja`, `zh`                   | off            | Also save the transcript translated into that language |
+| `--bilingual`       | -                                        | off            | With `--translate`: put the translation and the original line in one cue |
 | `--no-start`        | -                                        | off            | Fail instead of starting services that are down |
 | `--stop`            | -                                        | -              | Stop the inference service and the Docker API, then exit |
 | `-h`, `--help`      | -                                        | -              | Show the help text and exit |
@@ -125,11 +132,18 @@ files and `--output`) are resolved against the current directory.
 
 # print the transcript on stdout as well
 ./transcribe.sh -p -f txt interview.m4a
+
+# also save a Korean translation of an English recording
+./transcribe.sh -l en -t ko movie.mp4
+
+# same, but every cue shows the Korean translation and the English line
+./transcribe.sh -l en -t ko --bilingual -f srt,vtt movie.mp4
 ```
 
 `--print` writes the transcript to stdout, but progress lines are written to
 stdout too, so `-p` is for reading along, not for clean piping. The saved
-`.txt` file is the right input for other tools.
+`.txt` file is the right input for other tools. With `--translate`, `--print`
+prints the translated text instead of the original.
 
 ### Output files
 
@@ -173,12 +187,44 @@ Naming rules:
 - The output directory is created if it does not exist.
 - Two inputs with the same stem in one run get a numeric suffix: `talk.txt`,
   `talk-2.txt`, `talk-3.txt`.
+- With `--translate ko`, the translated files are `talk.ko.srt`, `talk.ko.vtt`
+  and `talk.ko.txt`; the `json` transcript is not duplicated.
 
 Every file becomes one API job. Files are processed sequentially, and a
 failure does not stop the remaining files: the run prints `2 succeeded, 1
 failed` and exits with status 1. Jobs whose transcripts were saved are deleted
 from the API afterwards, so finished jobs do not pile up in `./data`; a failed
 job is kept for inspection.
+
+### Translation
+
+`-t`, `--translate` asks the API to translate the transcript into `ko`, `en`,
+`ja` or `zh` after transcription. The translation runs on a local LLM behind an
+OpenAI-compatible chat completions endpoint, LM Studio by default. Start LM
+Studio's server, load the model named by `TRANSLATION_MODEL` in `.env`
+(`gemma-4-e4b` in `.env.example`) and make sure the API container can reach it;
+the defaults expect it on the host at `http://host.docker.internal:1234/v1`.
+An empty `TRANSLATION_MODEL` disables translation, and `-t` then fails the
+upload with `translation is not configured (set TRANSLATION_MODEL)`.
+
+```bash
+./transcribe.sh -l en -t ko movie.mp4      # movie.txt, movie.srt, movie.ko.txt, movie.ko.srt
+./transcribe.sh -l en -t ko --bilingual movie.mp4   # movie.ko.srt with both lines
+```
+
+The translated files sit next to the originals and use the same names plus the
+target language: `<stem>.ko.srt`, `<stem>.ko.vtt`, `<stem>.ko.txt`. Without
+`--bilingual` each cue is just the translation. With `--bilingual` the cue
+shows the translated line first and the original line below it, so one subtitle
+can serve both audiences.
+
+Translation is best effort: if the LLM is unreachable or a line cannot be
+translated, the job still completes, the original transcripts are saved and the
+run prints `  ! no translation: …`; the exit status stays 0. Only translated
+files that the job reports as existing but that cannot be downloaded count as a
+failure. The `json` transcript contains the whole result, including the
+`translation` object and `translation_error`, and is unaffected by
+`--bilingual`.
 
 ### Services
 
@@ -219,7 +265,7 @@ the model.
 | ---- | ------- |
 | `0`  | Every file was transcribed (also `--help` and `--stop`). |
 | `1`  | A file failed, a service was unreachable or could not start, or an input file does not exist. |
-| `2`  | Usage error: unknown option, invalid language/mode/format, or no input files. |
+| `2`  | Usage error: unknown option, invalid language/mode/format, invalid translation language, or no input files. |
 | `130` | Interrupted with Ctrl-C. The job keeps running in the API and stays available for download. |
 
 ## Architecture
@@ -320,6 +366,12 @@ Fields:
 - `language`: `ko`, `en`, `ja`, `zh` or `auto` (default `auto`).
 - `transcript_mode`: `verbatim` or `clean` (default `verbatim`).
 - `word_timestamps`: `true`/`false` (default `true`); needed for short SRT cues.
+- `translate_to`: `ko`, `en`, `ja`, `zh` or empty (default); translate the
+  transcript after transcription. An invalid value returns `422`, and `503`
+  means the API has no translation model configured (`TRANSLATION_MODEL`).
+
+The job JSON includes `translate_to`, and `/health` reports
+`translation: {configured, model, base_url}`.
 
 ### List jobs
 
@@ -347,6 +399,13 @@ curl -s "localhost:8000/v1/transcriptions/<job_id>/transcript?format=vtt"  -o tr
 
 `format` is one of `json`, `txt`, `srt`, `vtt` (default `json`). Asking for a
 transcript before the job completes returns `409`.
+
+Add `variant=original` (default), `variant=translation` or `variant=bilingual`
+to download a translation or the bilingual layout; `format=json` ignores
+`variant` and returns the whole result, including `translation` and
+`translation_error`. Asking for a translation of a job that has none returns
+`409`; a failed translation does not fail the job. See
+[`api/README.md`](api/README.md) for the details.
 
 ### Delete a job
 
