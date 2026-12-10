@@ -71,6 +71,7 @@ Docker publishes; the API container itself always listens on 8000.
 | `API_URL` | - | Full API URL; wins over `API_BASE_URL` and `API_PORT`. |
 | `INFERENCE_URL` | `http://localhost:8765` | Native inference service, used by `transcribe.sh` and `scripts/e2e.sh`. |
 | `MAX_UPLOAD_MB` | `2048` | Maximum upload size in MiB, passed to the API container. |
+| `PLUGIN_REPO_BASE_URL` | - | Optional absolute base for Jellyfin plugin download links (default: the address Jellyfin used). |
 
 Precedence: variables already set in your shell win over `.env`, which wins
 over the defaults (`http://localhost:8000`). After changing `API_PORT`, the
@@ -536,8 +537,9 @@ non-overlapping, increasing timestamps. First 10 cues of the `ko` run:
 - `scripts/test_load_env.sh` - tests for `scripts/load_env.sh`.
 - `scripts/e2e.sh` - end-to-end upload/poll/download check.
 - `scripts/cer.py` - character error rate against a reference transcript.
-- `jellyfin-plugin/` - Jellyfin subtitle-provider plugin that calls this API,
-  see `jellyfin-plugin/README.md` (added by a separate task).
+- `jellyfin-plugin/` - Jellyfin subtitle-provider plugin that calls this API;
+  Jellyfin installs and updates it from `<API_URL>/jellyfin/manifest.json`,
+  see `jellyfin-plugin/README.md`.
 - `docker-compose.yml`, `Makefile` - local orchestration.
 - `media/meeting_korean.mp4` - 12-minute Korean sample (not committed).
 - `transcripts/`, `logs/`, `out/`, `data/` - runtime output of the CLI, the

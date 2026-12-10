@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import shutil
@@ -12,7 +13,7 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from .config import Settings, load_settings
 from .formats import build_cues, to_srt, to_txt, to_vtt
@@ -29,6 +30,7 @@ TRANSCRIPT_MODES = {"verbatim", "clean"}
 TRANSCRIPT_FORMATS = ("json", "txt", "srt", "vtt")
 
 _EXTENSION_RE = re.compile(r"[A-Za-z0-9]{1,8}")
+_PLUGIN_ZIP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.zip")
 
 
 def _job_payload(job: dict[str, Any], include_result: bool = False) -> dict[str, Any]:
@@ -129,6 +131,70 @@ def create_app(
         except Exception as exc:  # degraded, not an API failure
             return {"status": "degraded", "inference": {"error": str(exc)}}
         return {"status": "ok", "inference": info}
+
+    @api.get("/jellyfin/manifest.json")
+    async def jellyfin_manifest(request: Request) -> JSONResponse:
+        repo_dir = settings.plugin_repo_dir
+        manifest_path = repo_dir / "manifest.json" if repo_dir is not None else None
+        if manifest_path is None or not manifest_path.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail="plugin repository is empty; run jellyfin-plugin/build.sh",
+            )
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except FileNotFoundError as exc:
+            raise HTTPException(
+                status_code=404,
+                detail="plugin repository is empty; run jellyfin-plugin/build.sh",
+            ) from exc
+        except (OSError, ValueError) as exc:
+            logger.error(
+                "invalid plugin repository manifest %s: %s", manifest_path, exc
+            )
+            raise HTTPException(
+                status_code=500, detail="plugin repository manifest is invalid"
+            ) from exc
+        if not isinstance(manifest, list):
+            logger.error(
+                "plugin repository manifest %s is not a list", manifest_path
+            )
+            raise HTTPException(
+                status_code=500, detail="plugin repository manifest is invalid"
+            )
+
+        base = settings.plugin_repo_base_url or str(request.base_url).rstrip("/")
+        for package in manifest:
+            if not isinstance(package, dict):
+                continue
+            for version in package.get("versions", []) or []:
+                if not isinstance(version, dict):
+                    continue
+                source_url = version.get("sourceUrl")
+                if isinstance(source_url, str) and not source_url.startswith(
+                    ("http://", "https://")
+                ):
+                    version["sourceUrl"] = (
+                        f"{base}/jellyfin/{quote(source_url)}"
+                    )
+        return JSONResponse(manifest, headers={"Cache-Control": "no-cache"})
+
+    @api.get("/jellyfin/{filename}")
+    async def jellyfin_plugin_file(filename: str) -> FileResponse:
+        repo_dir = settings.plugin_repo_dir
+        if (
+            repo_dir is None
+            or ".." in filename
+            or not _PLUGIN_ZIP_RE.fullmatch(filename)
+        ):
+            raise HTTPException(status_code=404, detail="plugin file not found")
+        root = repo_dir.resolve()
+        path = (repo_dir / filename).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise HTTPException(status_code=404, detail="plugin file not found")
+        return FileResponse(
+            path, media_type="application/zip", filename=filename
+        )
 
     @api.post("/v1/transcriptions", status_code=202)
     async def create_transcription(

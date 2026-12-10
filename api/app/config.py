@@ -31,6 +31,8 @@ class Settings:
     inference_timeout_s: float = DEFAULT_INFERENCE_TIMEOUT_S
     ffmpeg_timeout_s: float = DEFAULT_FFMPEG_TIMEOUT_S
     keep_media: bool = DEFAULT_KEEP_MEDIA
+    plugin_repo_dir: Path | None = None
+    plugin_repo_base_url: str | None = None
 
 
 def _env_int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -66,6 +68,8 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     source: Mapping[str, str] = os.environ if env is None else env
     inference_url = (source.get("INFERENCE_URL") or DEFAULT_INFERENCE_URL).strip()
     data_dir = (source.get("DATA_DIR") or DEFAULT_DATA_DIR).strip()
+    plugin_repo_dir = (source.get("PLUGIN_REPO_DIR") or "").strip()
+    plugin_repo_base_url = (source.get("PLUGIN_REPO_BASE_URL") or "").strip()
     return Settings(
         inference_url=inference_url.rstrip("/") or DEFAULT_INFERENCE_URL,
         data_dir=Path(data_dir),
@@ -77,4 +81,6 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
             source, "FFMPEG_TIMEOUT_S", DEFAULT_FFMPEG_TIMEOUT_S
         ),
         keep_media=_env_bool(source, "KEEP_MEDIA", DEFAULT_KEEP_MEDIA),
+        plugin_repo_dir=Path(plugin_repo_dir) if plugin_repo_dir else None,
+        plugin_repo_base_url=plugin_repo_base_url.rstrip("/") or None,
     )

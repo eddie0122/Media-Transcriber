@@ -2,7 +2,7 @@
 
 PYTHON ?= $(shell if [ -x /opt/miniconda3/bin/python3 ]; then echo /opt/miniconda3/bin/python3; else echo python3; fi)
 
-.PHONY: inference up down logs venv test test-env e2e
+.PHONY: inference up down logs venv test test-env test-plugin-repo e2e
 
 # Native MLX inference service on the Apple Silicon GPU (foreground).
 inference:
@@ -32,13 +32,17 @@ venv:
 		api/.venv/bin/pip install -r api/requirements-dev.txt
 
 # Run both test suites.
-test: venv test-env
+test: venv test-env test-plugin-repo
 	cd inference && .venv/bin/python -m pytest -q
 	cd api && .venv/bin/python -m pytest -q
 
 # Test the .env loader and API URL resolution.
 test-env:
 	scripts/test_load_env.sh
+
+# Test the Jellyfin plugin repository manifest generator.
+test-plugin-repo: venv
+	api/.venv/bin/python -m pytest -q jellyfin-plugin/test_make_manifest.py
 
 # Transcribe the Korean sample end to end through Docker -> host MLX.
 e2e:

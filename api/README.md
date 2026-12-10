@@ -26,6 +26,8 @@ service through `host.docker.internal:8765`.
 | Method   | Path                                        | Description                          |
 | -------- | ------------------------------------------- | ------------------------------------ |
 | `GET`    | `/health`                                   | API + inference health; `degraded` when inference is unreachable |
+| `GET`    | `/jellyfin/manifest.json`                   | Jellyfin plugin repository manifest  |
+| `GET`    | `/jellyfin/{file}.zip`                      | Plugin package download              |
 | `POST`   | `/v1/transcriptions`                        | Upload media, returns `202` and a job |
 | `GET`    | `/v1/transcriptions?limit=&offset=`         | List jobs, newest first              |
 | `GET`    | `/v1/transcriptions/{id}`                   | One job, with result when completed  |
@@ -52,9 +54,12 @@ curl -s "localhost:8000/v1/transcriptions/<job_id>/transcript?format=srt" -o out
 | `INFERENCE_TIMEOUT_S` | `7200`                            | Timeout for one inference request    |
 | `FFMPEG_TIMEOUT_S`   | `1800`                             | Timeout for ffprobe/ffmpeg           |
 | `KEEP_MEDIA`         | `false`                            | Keep source audio and WAV after job  |
+| `PLUGIN_REPO_DIR`    | -                                  | Directory with the plugin `manifest.json` and zips; unset disables the two `/jellyfin` routes |
+| `PLUGIN_REPO_BASE_URL` | -                                | Absolute base for plugin download links; default is the address Jellyfin used |
 
-`docker-compose.yml` at the repository root mounts `./data` into `/data` and
-passes `INFERENCE_URL` and `MAX_UPLOAD_MB` through.
+`docker-compose.yml` at the repository root mounts `./data` into `/data`, passes
+`INFERENCE_URL` and `MAX_UPLOAD_MB` through, and mounts `./jellyfin-plugin/dist`
+read-only at `/plugin-repo` (the plugin repository lives in `/plugin-repo/repo`).
 
 ## Tests
 

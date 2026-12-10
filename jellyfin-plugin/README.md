@@ -28,18 +28,49 @@ The API has **no authentication**. Keep it on a trusted LAN.
 jellyfin-plugin/build.sh
 ```
 
-The script runs `dotnet test` and `dotnet publish` inside
-`mcr.microsoft.com/dotnet/sdk:9.0`, prunes the Jellyfin assemblies from the output, and
-creates:
+The script reads the version from `<AssemblyVersion>` in
+`Jellyfin.Plugin.MediaTranscriber/Jellyfin.Plugin.MediaTranscriber.csproj`, runs
+`dotnet test` and `dotnet publish` inside `mcr.microsoft.com/dotnet/sdk:9.0`,
+prunes the Jellyfin assemblies from the output, and creates:
 
-- `jellyfin-plugin/dist/MediaTranscriber_1.0.0.0/Jellyfin.Plugin.MediaTranscriber.dll`
-- `jellyfin-plugin/dist/MediaTranscriber_1.0.0.0.zip`
+- `jellyfin-plugin/dist/repo/MediaTranscriber_<version>.zip` — the plugin repository
+  package, a flat zip with only `Jellyfin.Plugin.MediaTranscriber.dll` at its root.
+- `jellyfin-plugin/dist/repo/manifest.json` — the repository manifest served by the API.
+- `jellyfin-plugin/dist/MediaTranscriber_<version>/` — the manual-install folder
+  (`Jellyfin.Plugin.MediaTranscriber.dll` and `.pdb`).
 
-Set `SKIP_TESTS=1` to skip the test run, or `DOTNET_SDK_IMAGE` to use a different SDK image.
+Set `CHANGELOG="..."` to describe the new version in the manifest, `SKIP_TESTS=1` to
+skip the test run, or `DOTNET_SDK_IMAGE` to use a different SDK image.
 
-## Install
+## Install from the plugin repository (recommended)
 
-Copy the `MediaTranscriber_1.0.0.0` folder into Jellyfin's plugins directory and restart
+1. Build and publish the plugin: `jellyfin-plugin/build.sh`.
+2. Make sure the Media Transcriber API is running and sees the build output:
+   `make up` (or any `./transcribe.sh` run) recreates the API container with the
+   `jellyfin-plugin/dist` volume mounted.
+3. In Jellyfin, open Dashboard → **Plugins** → **Repositories** → add, name it
+   "Media Transcriber", URL:
+   `http://192.168.0.119:3562/jellyfin/manifest.json`
+   (use your own `API_BASE_URL`/`API_PORT`). Save.
+4. Open Dashboard → **Plugins** → **Catalog**, find **Media Transcriber**, install it,
+   then restart Jellyfin.
+
+Future versions show up in the catalog as updates, and Jellyfin's scheduled plugin-update
+task picks them up automatically.
+
+### Updating
+
+1. Bump `<AssemblyVersion>` and `<FileVersion>` in
+   `Jellyfin.Plugin.MediaTranscriber/Jellyfin.Plugin.MediaTranscriber.csproj`.
+2. Run `CHANGELOG="What changed" jellyfin-plugin/build.sh`.
+3. Jellyfin shows the update on Dashboard → **Plugins** (or via its plugin-update task).
+
+The repository manifest is served by the API **without authentication**, the same as the
+rest of the API. Keep it on a trusted LAN.
+
+## Install manually (fallback)
+
+Copy the `MediaTranscriber_<version>` folder into Jellyfin's plugins directory and restart
 Jellyfin:
 
 | Platform | Plugins directory |

@@ -5,6 +5,10 @@ services:
     environment:
       INFERENCE_URL: ${INFERENCE_URL:-http://host.docker.internal:8765}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-2048}
-    volumes: ["./data:/data"]
+      PLUGIN_REPO_DIR: /plugin-repo/repo
+      PLUGIN_REPO_BASE_URL: ${PLUGIN_REPO_BASE_URL:-}
+    volumes:
+      - ./data:/data
+      - ./jellyfin-plugin/dist:/plugin-repo:ro
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: unless-stopped
