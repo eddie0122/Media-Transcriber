@@ -1,0 +1,83 @@
+# Media Transcriber — Jellyfin subtitle provider
+
+A Jellyfin 10.11 plugin that registers the **Media Transcriber** API as a native subtitle
+provider. On a movie or episode page, open ⋯ → *Edit subtitles*, pick a language and hit
+*Search*: the plugin offers one result, **"AI transcription"**. Downloading it
+
+1. extracts the audio track with Jellyfin's own ffmpeg to a small mono 16 kHz FLAC file,
+2. uploads that file to the Media Transcriber API and waits for the job to finish, and
+3. returns the SRT to Jellyfin, which saves it next to the media file (e.g.
+   `Movie (2020).kor.srt`) through its normal subtitle-download path.
+
+There is no web-client JavaScript injection and no custom button: everything goes through
+Jellyfin's standard subtitle search and download flow.
+
+## Requirements
+
+- Jellyfin **10.11.x** (the plugin targets `net9.0` and is pinned to the 10.11.0 assemblies).
+- The Media Transcriber API must be reachable from the Jellyfin host, for example
+  `http://192.168.0.119:3562`. It is the API in this repository, configured with
+  `API_BASE_URL`/`API_PORT` in the repo's `.env` and started with `docker compose up`.
+- Docker on the machine that builds the plugin (no local .NET SDK is needed).
+
+The API has **no authentication**. Keep it on a trusted LAN.
+
+## Build
+
+```bash
+jellyfin-plugin/build.sh
+```
+
+The script runs `dotnet test` and `dotnet publish` inside
+`mcr.microsoft.com/dotnet/sdk:9.0`, prunes the Jellyfin assemblies from the output, and
+creates:
+
+- `jellyfin-plugin/dist/MediaTranscriber_1.0.0.0/Jellyfin.Plugin.MediaTranscriber.dll`
+- `jellyfin-plugin/dist/MediaTranscriber_1.0.0.0.zip`
+
+Set `SKIP_TESTS=1` to skip the test run, or `DOTNET_SDK_IMAGE` to use a different SDK image.
+
+## Install
+
+Copy the `MediaTranscriber_1.0.0.0` folder into Jellyfin's plugins directory and restart
+Jellyfin:
+
+| Platform | Plugins directory |
+| --- | --- |
+| Linux | `/var/lib/jellyfin/plugins/` |
+| Docker | `/config/plugins/` |
+| Windows | `%PROGRAMDATA%\Jellyfin\Server\plugins` |
+| macOS | `~/.local/share/jellyfin/plugins` |
+
+## Configure
+
+Dashboard → **Plugins** → **Media Transcriber**:
+
+- **API URL** — address of the Media Transcriber API, e.g. `http://192.168.0.119:3562`.
+- **Transcript mode** — `verbatim` (keeps filler words) or `clean`.
+- **Word timestamps** — ask the API for word-level timestamps.
+- **Job timeout** — total limit for extraction, upload, transcription and download.
+- **Poll interval** — how often to ask the API for the job status.
+- **Allow automated search** — when off (default), Jellyfin's scheduled *Download missing
+  subtitles* task and library scans never start transcriptions.
+- **Delete job after download** — remove the finished job from the API after the SRT is fetched.
+
+## Library settings
+
+In the library's settings, under *Subtitle downloads*, make sure **Media Transcriber** is
+checked. Keep *Save subtitles into media folders* enabled so the `.srt` lands next to the
+movie or episode file.
+
+## Use
+
+Movie page → ⋯ → *Edit subtitles* → choose Korean, English, Japanese or Chinese → *Search* →
+download **"AI transcription"**. Jellyfin saves it as `<movie>.<lang>.srt`.
+
+## Notes
+
+- Only Korean (`ko`), English (`en`), Japanese (`ja`) and Chinese (`zh`) are supported.
+- The download request stays open while the job is running. A 2-hour movie takes several
+  minutes. A reverse proxy may time out; simply click the result again and the plugin picks
+  up the same job instead of starting a new one. Finished results are cached for six hours.
+- Automated "Download missing subtitles" is off unless **Allow automated search** is enabled.
+- The API processes one job at a time and has no authentication, so keep it on a trusted LAN.
