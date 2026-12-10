@@ -48,7 +48,37 @@ The first cue of the generated SRT:
 ```
 
 Run `./transcribe.sh --help` for the option summary, or read on for the full
-reference.
+reference. The defaults work without any configuration; to choose the address
+and port the API is published on, see [Configuration (.env)](#configuration-env).
+
+## Configuration (.env)
+
+Settings live in a `.env` file in the repository root. Create it from the
+example:
+
+```bash
+cp .env.example .env
+```
+
+`API_BASE_URL` (scheme and host) and `API_PORT` (port) make up the URL that
+`transcribe.sh` and `scripts/e2e.sh` call. `API_PORT` is also the host port
+Docker publishes; the API container itself always listens on 8000.
+
+| Key | Default | Meaning |
+| --- | ------- | ------- |
+| `API_BASE_URL` | `http://localhost` | Scheme and host clients use (no port, no trailing slash). |
+| `API_PORT` | `8000` | Host port the API is published on; also the port clients call. |
+| `API_URL` | - | Full API URL; wins over `API_BASE_URL` and `API_PORT`. |
+| `INFERENCE_URL` | `http://localhost:8765` | Native inference service, used by `transcribe.sh` and `scripts/e2e.sh`. |
+| `MAX_UPLOAD_MB` | `2048` | Maximum upload size in MiB, passed to the API container. |
+
+Precedence: variables already set in your shell win over `.env`, which wins
+over the defaults (`http://localhost:8000`). After changing `API_PORT`, the
+next `./transcribe.sh` (or `make up`) recreates the container on the new port.
+
+With the example values (`API_BASE_URL=http://192.168.0.119` and
+`API_PORT=3562`), other machines on the LAN such as a Jellyfin server reach the
+API at `http://192.168.0.119:3562`.
 
 ## Using transcribe.sh
 
@@ -470,11 +500,12 @@ non-overlapping, increasing timestamps. First 10 cues of the `ko` run:
 - **The first run seems to hang**: the model (~4.3 GB) is downloading. The
   startup line prints dots and elapsed time in brackets; raise `START_TIMEOUT`
   on a slow connection.
-- **Port 8000 or 8765 already in use**: startup fails for that service. Find
-  the process with `lsof -nP -iTCP:8000 -sTCP:LISTEN` (or `8765`) and stop it.
-  The API port is mapped in `docker-compose.yml`; the inference port comes from
-  `INFERENCE_PORT`, and both `transcribe.sh` and the API container need a
-  matching `INFERENCE_URL` (compose passes its value through).
+- **Port 8000 or 8765 already in use**: startup fails for that service. The
+  API's host port is `API_PORT` in `.env` (default 8000); the inference port
+  comes from `INFERENCE_PORT`. Find the process with
+  `lsof -nP -iTCP:8000 -sTCP:LISTEN` (or `8765`) and stop it, or change
+  `API_PORT`. Both `transcribe.sh` and the API container need a matching
+  `INFERENCE_URL` (compose passes its value through).
 - **`✗ job <id> failed: ...`**: the API reported a transcription error; the
   job and its error stay available at `GET /v1/transcriptions/<id>`. Check the
   API logs with `make logs`.
@@ -490,6 +521,8 @@ non-overlapping, increasing timestamps. First 10 cues of the `ko` run:
 - One job is processed at a time, in submission order.
 - The inference service is HTTP without authentication; keep it bound to
   `127.0.0.1` unless you intentionally expose it to the LAN.
+- Publishing the API on the LAN exposes it without authentication to every
+  device on that network.
 - Word timestamps are model-dependent; if the model cannot align words the job
   completes with a warning and segment-level cues only.
 
@@ -498,8 +531,13 @@ non-overlapping, increasing timestamps. First 10 cues of the `ko` run:
 - `transcribe.sh` - one-command CLI: starts the services and saves transcripts.
 - `inference/` - native FastAPI + mlx-audio service (Apple Silicon GPU).
 - `api/` - Dockerised FastAPI gateway, job queue and subtitle rendering.
+- `.env.example` - documented example settings; copy to `.env` (git-ignored).
+- `scripts/load_env.sh` - reads `.env` and resolves `API_URL` for the shell scripts.
+- `scripts/test_load_env.sh` - tests for `scripts/load_env.sh`.
 - `scripts/e2e.sh` - end-to-end upload/poll/download check.
 - `scripts/cer.py` - character error rate against a reference transcript.
+- `jellyfin-plugin/` - Jellyfin subtitle-provider plugin that calls this API,
+  see `jellyfin-plugin/README.md` (added by a separate task).
 - `docker-compose.yml`, `Makefile` - local orchestration.
 - `media/meeting_korean.mp4` - 12-minute Korean sample (not committed).
 - `transcripts/`, `logs/`, `out/`, `data/` - runtime output of the CLI, the

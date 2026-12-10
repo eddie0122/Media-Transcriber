@@ -4,8 +4,13 @@
 #
 # Usage: scripts/e2e.sh <media file> [language=auto]
 #
+# Settings are read from $ROOT/.env (see .env.example); real environment
+# variables win over the file.
+#
 # Environment overrides:
-#   API_URL          default http://localhost:8000
+#   API_URL          full API URL; wins over API_BASE_URL/API_PORT
+#   API_BASE_URL     scheme and host clients use, default http://localhost
+#   API_PORT         API port, default 8000
 #   INFERENCE_URL    default http://localhost:8765
 #   E2E_TIMEOUT      seconds before giving up, default 1800
 #   E2E_OUT          output directory, default out
@@ -25,7 +30,11 @@ fi
 
 MEDIA=$1
 LANGUAGE=${2:-auto}
-API_URL=${API_URL:-http://localhost:8000}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/load_env.sh
+. "$ROOT/scripts/load_env.sh"
+load_env_file "$ROOT/.env"
+resolve_api_url || exit 2
 INFERENCE_URL=${INFERENCE_URL:-http://localhost:8765}
 E2E_TIMEOUT=${E2E_TIMEOUT:-1800}
 POLL_INTERVAL=${POLL_INTERVAL:-3}

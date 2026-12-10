@@ -15,3 +15,6 @@ __pycache__/
 
 # Sample media must not be committed
 media/*.mp4
+
+# Local configuration
+.env

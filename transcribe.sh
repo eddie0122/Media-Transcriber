@@ -5,8 +5,14 @@
 #
 # Usage: ./transcribe.sh [options] <file> [<file> ...]
 #
+# Settings are read from $ROOT/.env (see .env.example); real environment
+# variables win over the file.
+#
 # Environment overrides:
-#   API_URL             default http://localhost:8000
+#   API_URL             full API URL; wins over API_BASE_URL/API_PORT
+#   API_BASE_URL        scheme and host clients use, default http://localhost
+#   API_PORT            API port, default 8000 (also the Docker host port);
+#                       API_BASE_URL + API_PORT default to http://localhost:8000
 #   INFERENCE_URL       default http://localhost:8765
 #   TRANSCRIBE_TIMEOUT  per-file timeout in seconds, default 3600
 #   START_TIMEOUT       service start timeout in seconds
@@ -15,7 +21,11 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")" && pwd)
 
-API_URL=${API_URL:-http://localhost:8000}
+# shellcheck source=scripts/load_env.sh
+. "$ROOT/scripts/load_env.sh"
+load_env_file "$ROOT/.env"
+resolve_api_url || exit 2
+
 INFERENCE_URL=${INFERENCE_URL:-http://localhost:8765}
 TRANSCRIBE_TIMEOUT=${TRANSCRIBE_TIMEOUT:-3600}
 INFERENCE_START_TIMEOUT=${START_TIMEOUT:-900}
