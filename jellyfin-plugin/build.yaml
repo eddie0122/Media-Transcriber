@@ -1,6 +1,6 @@
 name: "Media Transcriber"
 guid: "b29aba95-1ba7-4a01-aa64-bbf0bac84fc6"
-version: "1.0.1.0"
+version: "1.0.2.0"
 targetAbi: "10.11.0.0"
 framework: "net9.0"
 overview: "AI-generated subtitles from the Media Transcriber API."

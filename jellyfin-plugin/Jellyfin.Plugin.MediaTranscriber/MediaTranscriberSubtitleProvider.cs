@@ -257,16 +257,35 @@ public class MediaTranscriberSubtitleProvider : ISubtitleProvider
             Directory.CreateDirectory(tempDirectory);
 
             var streams = _mediaSourceManager.GetMediaStreams(itemId);
-            var map = AudioStreamSelector.SelectMap(streams, request.ModelLanguage);
+            var selection = AudioStreamSelector.Select(streams, request.ModelLanguage);
+            var map = selection.Map;
             _logger.LogInformation(
-                "Media Transcriber: extracting {Map} from {Path} for {Language}",
+                "Media Transcriber: extracting {Map} (language {Lang}, codec {Codec}) from {Path} for {Language}",
                 map,
+                selection.Stream?.Language,
+                selection.Stream?.Codec,
                 request.MediaPath,
                 request.ModelLanguage);
 
-            await _audioExtractor
-                .ExtractAsync(_mediaEncoder.EncoderPath, request.MediaPath, tempFile, map, token)
-                .ConfigureAwait(false);
+            try
+            {
+                await _audioExtractor
+                    .ExtractAsync(_mediaEncoder.EncoderPath, request.MediaPath, tempFile, map, token)
+                    .ConfigureAwait(false);
+            }
+            catch (InvalidOperationException ex) when (!string.Equals(map, AudioStreamSelector.FirstAudioStream, StringComparison.Ordinal))
+            {
+                _logger.LogWarning(
+                    "Media Transcriber: extracting {Map} failed ({Message}); retrying with the first audio stream",
+                    map,
+                    ex.Message);
+
+                TryDeleteFile(tempFile);
+
+                await _audioExtractor
+                    .ExtractAsync(_mediaEncoder.EncoderPath, request.MediaPath, tempFile, AudioStreamSelector.FirstAudioStream, token)
+                    .ConfigureAwait(false);
+            }
 
             var fileName = Path.GetFileNameWithoutExtension(request.MediaPath) + ".flac";
             using var http = _httpClientFactory.CreateClient();
@@ -328,6 +347,21 @@ public class MediaTranscriberSubtitleProvider : ISubtitleProvider
             {
                 _logger.LogWarning(ex, "Media Transcriber: could not delete temporary file {TempFile}", tempFile);
             }
+        }
+    }
+
+    private void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Media Transcriber: could not delete temporary file {TempFile}", path);
         }
     }
 }
