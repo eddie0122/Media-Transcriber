@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,6 +14,7 @@ using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Controller.Subtitles;
+using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Providers;
 using Microsoft.Extensions.Logging;
 
@@ -78,7 +80,14 @@ public class MediaTranscriberSubtitleProvider : ISubtitleProvider
             request,
             config,
             File.Exists,
-            key => TranscriptionCoordinator.Shared.HasCompletedResult(key));
+            key => TranscriptionCoordinator.Shared.HasCompletedResult(key),
+            path => _libraryManager.FindByPath(path, false) is Video video
+                ? _mediaSourceManager
+                    .GetMediaStreams(video.Id)
+                    .Where(s => s.Type == MediaStreamType.Audio && !s.IsExternal)
+                    .Select(s => s.Language)
+                    .ToList()
+                : Array.Empty<string?>());
 
         return Task.FromResult<IEnumerable<RemoteSubtitleInfo>>(results);
     }
@@ -139,12 +148,14 @@ public class MediaTranscriberSubtitleProvider : ISubtitleProvider
         SubtitleSearchRequest request,
         PluginConfiguration config,
         Func<string, bool> fileExists,
-        Func<string, bool> isReady)
+        Func<string, bool> isReady,
+        Func<string, IReadOnlyList<string?>> audioLanguages)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(fileExists);
         ArgumentNullException.ThrowIfNull(isReady);
+        ArgumentNullException.ThrowIfNull(audioLanguages);
 
         if (request.IsAutomated && !config.AllowAutomatedSearch)
         {
@@ -156,8 +167,8 @@ public class MediaTranscriberSubtitleProvider : ISubtitleProvider
             return NoResults;
         }
 
-        var modelLanguage = LanguageMap.ToModelLanguage(request.Language, request.TwoLetterISOLanguageName);
-        if (modelLanguage is null)
+        var targetLanguage = LanguageMap.ToModelLanguage(request.Language, request.TwoLetterISOLanguageName);
+        if (targetLanguage is null)
         {
             return NoResults;
         }
@@ -173,8 +184,58 @@ public class MediaTranscriberSubtitleProvider : ISubtitleProvider
             return NoResults;
         }
 
-        var subtitleRequest = new SubtitleRequest(mediaPath, modelLanguage, request.Language ?? string.Empty);
+        var threeLetterLanguage = request.Language ?? string.Empty;
+        var fileName = Path.GetFileNameWithoutExtension(mediaPath);
+        var known = GetKnownLanguages(mediaPath, audioLanguages);
+        var results = new List<RemoteSubtitleInfo>();
 
+        // Keep offering plain transcription when no audio language is known, so files with
+        // untagged audio tracks behave as before.
+        if (known.Count == 0 || known.Contains(targetLanguage))
+        {
+            results.Add(CreateResult(
+                new SubtitleRequest(mediaPath, targetLanguage, targetLanguage, threeLetterLanguage),
+                fileName,
+                isTranslation: false,
+                isReady,
+                config));
+        }
+
+        foreach (var sourceLanguage in known)
+        {
+            if (string.Equals(sourceLanguage, targetLanguage, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            results.Add(CreateResult(
+                new SubtitleRequest(mediaPath, sourceLanguage, targetLanguage, threeLetterLanguage),
+                fileName,
+                isTranslation: true,
+                isReady,
+                config));
+        }
+
+        if (known.Count == 0)
+        {
+            results.Add(CreateResult(
+                new SubtitleRequest(mediaPath, "auto", targetLanguage, threeLetterLanguage),
+                fileName,
+                isTranslation: true,
+                isReady,
+                config));
+        }
+
+        return results;
+    }
+
+    private static RemoteSubtitleInfo CreateResult(
+        SubtitleRequest subtitleRequest,
+        string fileName,
+        bool isTranslation,
+        Func<string, bool> isReady,
+        PluginConfiguration config)
+    {
         bool ready;
         try
         {
@@ -185,36 +246,66 @@ public class MediaTranscriberSubtitleProvider : ISubtitleProvider
             ready = false;
         }
 
-        return new[]
+        return new RemoteSubtitleInfo
         {
-            new RemoteSubtitleInfo
-            {
-                Id = SubtitleRequestId.Encode(subtitleRequest),
-                ProviderName = ProviderName,
-                Name = $"{Path.GetFileNameWithoutExtension(mediaPath)} - AI transcription ({modelLanguage})",
-                Format = "srt",
-                ThreeLetterISOLanguageName = request.Language,
-                Author = "Cohere Transcribe 2",
-                Comment = ready
-                    ? "Ready - transcribed earlier, downloads instantly."
-                    : "Generated on demand. Long videos take several minutes; if the download times out, click it again later and it will resume.",
-                DateCreated = DateTime.UtcNow,
-                IsHashMatch = true,
-                AiTranslated = false,
-                MachineTranslated = false
-            }
+            Id = SubtitleRequestId.Encode(subtitleRequest),
+            ProviderName = ProviderName,
+            Name = isTranslation
+                ? $"{fileName} - AI translation ({subtitleRequest.SourceLanguage} → {subtitleRequest.TargetLanguage})"
+                : $"{fileName} - AI transcription ({subtitleRequest.TargetLanguage})",
+            Format = "srt",
+            ThreeLetterISOLanguageName = subtitleRequest.ThreeLetterLanguage,
+            Author = isTranslation ? "Cohere Transcribe 2 + LLM" : "Cohere Transcribe 2",
+            Comment = ready
+                ? "Ready - transcribed earlier, downloads instantly."
+                : "Generated on demand. Long videos take several minutes; if the download times out, click it again later and it will resume.",
+            DateCreated = DateTime.UtcNow,
+            IsHashMatch = true,
+            AiTranslated = isTranslation,
+            MachineTranslated = isTranslation
         };
+    }
+
+    private static List<string> GetKnownLanguages(string mediaPath, Func<string, IReadOnlyList<string?>> audioLanguages)
+    {
+        var known = new List<string>();
+        try
+        {
+            foreach (var code in audioLanguages(mediaPath))
+            {
+                var modelLanguage = LanguageMap.ToModelLanguage(code, code);
+                if (modelLanguage is not null && !known.Contains(modelLanguage))
+                {
+                    known.Add(modelLanguage);
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Untagged or unreadable streams: fall back to transcription plus auto translation.
+            known.Clear();
+        }
+
+        return known;
+    }
+
+    private static string NormalizeTranslationLayout(string? layout)
+    {
+        return string.Equals(layout, "bilingual", StringComparison.Ordinal) ? "bilingual" : "translation";
     }
 
     private static string BuildKey(SubtitleRequest request, PluginConfiguration config)
     {
         var lastWriteTicks = File.GetLastWriteTimeUtc(request.MediaPath).Ticks;
         var length = new FileInfo(request.MediaPath).Length;
+        var layout = request.IsTranslation ? NormalizeTranslationLayout(config.TranslationLayout) : string.Empty;
         return string.Format(
             CultureInfo.InvariantCulture,
-            "{0}|{1}|{2}|{3}|{4}|{5}",
+            "{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}",
             request.MediaPath,
-            request.ModelLanguage,
+            request.SourceLanguage,
+            request.TargetLanguage,
+            layout,
             config.TranscriptMode,
             config.WordTimestamps,
             lastWriteTicks,
@@ -257,15 +348,19 @@ public class MediaTranscriberSubtitleProvider : ISubtitleProvider
             Directory.CreateDirectory(tempDirectory);
 
             var streams = _mediaSourceManager.GetMediaStreams(itemId);
-            var selection = AudioStreamSelector.Select(streams, request.ModelLanguage);
+
+            // "auto" never matches a stream language, so the selector falls back to the
+            // default stream and then the first one.
+            var selection = AudioStreamSelector.Select(streams, request.SourceLanguage);
             var map = selection.Map;
             _logger.LogInformation(
-                "Media Transcriber: extracting {Map} (language {Lang}, codec {Codec}) from {Path} for {Language}",
+                "Media Transcriber: extracting {Map} (language {Lang}, codec {Codec}) from {Path} for {Source} → {Target}",
                 map,
                 selection.Stream?.Language,
                 selection.Stream?.Codec,
                 request.MediaPath,
-                request.ModelLanguage);
+                request.SourceLanguage,
+                request.TargetLanguage);
 
             try
             {
@@ -299,17 +394,27 @@ public class MediaTranscriberSubtitleProvider : ISubtitleProvider
                 var megabytes = new FileInfo(tempFile).Length / (1024d * 1024d);
 
                 var jobId = await client
-                    .SubmitAsync(audio, fileName, request.ModelLanguage, config.TranscriptMode, config.WordTimestamps, token)
+                    .SubmitAsync(
+                        audio,
+                        fileName,
+                        request.SourceLanguage,
+                        config.TranscriptMode,
+                        config.WordTimestamps,
+                        request.IsTranslation ? request.TargetLanguage : null,
+                        token)
                     .ConfigureAwait(false);
 
                 _logger.LogInformation(
-                    "Media Transcriber: uploaded {Megabytes:F1} MB ({Path}), job {JobId} queued",
+                    "Media Transcriber: uploaded {Megabytes:F1} MB ({Path}), job {JobId} queued ({Source} → {Target})",
                     megabytes,
                     request.MediaPath,
-                    jobId);
+                    jobId,
+                    request.SourceLanguage,
+                    request.TargetLanguage);
 
                 await client.WaitForCompletionAsync(jobId, token).ConfigureAwait(false);
-                srt = await client.DownloadSrtAsync(jobId, token).ConfigureAwait(false);
+                var variant = request.IsTranslation ? NormalizeTranslationLayout(config.TranslationLayout) : "original";
+                srt = await client.DownloadSrtAsync(jobId, variant, token).ConfigureAwait(false);
 
                 if (config.DeleteJobAfterDownload)
                 {
@@ -322,9 +427,10 @@ public class MediaTranscriberSubtitleProvider : ISubtitleProvider
             }
 
             _logger.LogInformation(
-                "Media Transcriber: finished {Path} ({Language}) in {Elapsed}",
+                "Media Transcriber: finished {Path} ({Source} → {Target}) in {Elapsed}",
                 request.MediaPath,
-                request.ModelLanguage,
+                request.SourceLanguage,
+                request.TargetLanguage,
                 stopwatch.Elapsed);
 
             return srt;

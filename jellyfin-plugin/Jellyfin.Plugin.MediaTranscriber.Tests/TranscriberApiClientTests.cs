@@ -28,9 +28,9 @@ public class TranscriberApiClientTests
 
         var client = CreateClient(handler);
 
-        var jobId = await client.SubmitAsync(new MemoryStream(new byte[] { 1, 2, 3 }), "Movie.flac", "ko", "verbatim", true, CancellationToken.None);
+        var jobId = await client.SubmitAsync(new MemoryStream(new byte[] { 1, 2, 3 }), "Movie.flac", "ko", "verbatim", true, null, CancellationToken.None);
         await client.WaitForCompletionAsync(jobId, CancellationToken.None);
-        var srt = await client.DownloadSrtAsync(jobId, CancellationToken.None);
+        var srt = await client.DownloadSrtAsync(jobId, "original", CancellationToken.None);
 
         Assert.Equal("deadbeef", jobId);
         Assert.Contains("Hello", srt, StringComparison.Ordinal);
@@ -49,11 +49,58 @@ public class TranscriberApiClientTests
         Assert.Contains("verbatim", body, StringComparison.Ordinal);
         Assert.Contains("name=word_timestamps", body, StringComparison.Ordinal);
         Assert.Contains("true", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("translate_to", body, StringComparison.Ordinal);
 
         Assert.Equal("http://192.168.0.119:3562/v1/transcriptions/deadbeef", handler.Requests[1].Uri.ToString());
         Assert.Equal(
             "http://192.168.0.119:3562/v1/transcriptions/deadbeef/transcript?format=srt",
             handler.Requests[4].Uri.ToString());
+    }
+
+    [Fact]
+    public async Task SubmitAsync_TranslateTo_AddsTranslateToField()
+    {
+        var handler = new FakeHttpMessageHandler()
+            .Enqueue(HttpStatusCode.Accepted, "{\"id\":\"abc\"}");
+
+        var client = CreateClient(handler);
+
+        await client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "en", "verbatim", false, "ko", CancellationToken.None);
+
+        var body = handler.Requests[0].Body!;
+        Assert.Contains("name=translate_to", body, StringComparison.Ordinal);
+        Assert.Contains("ko", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DownloadSrtAsync_Variant_AppendsQueryParameter()
+    {
+        var handler = new FakeHttpMessageHandler()
+            .Enqueue(HttpStatusCode.OK, "1\n00:00:00,000 --> 00:00:01,000\nHello\n", "application/x-subrip");
+
+        var client = CreateClient(handler);
+
+        await client.DownloadSrtAsync("abc", "bilingual", CancellationToken.None);
+
+        Assert.Equal(
+            "http://192.168.0.119:3562/v1/transcriptions/abc/transcript?format=srt&variant=bilingual",
+            handler.Requests[0].Uri.ToString());
+    }
+
+    [Fact]
+    public async Task DownloadSrtAsync_TranslationUnavailable_ThrowsWithDetail()
+    {
+        var handler = new FakeHttpMessageHandler()
+            .Enqueue(HttpStatusCode.Conflict, "{\"detail\":\"job has no translation\"}");
+
+        var client = CreateClient(handler);
+
+        var ex = await Assert.ThrowsAsync<TranscriberApiException>(() =>
+            client.DownloadSrtAsync("abc", "translation", CancellationToken.None));
+
+        Assert.Contains("translation unavailable", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("job has no translation", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(409, ex.StatusCode);
     }
 
     [Fact]
@@ -65,7 +112,7 @@ public class TranscriberApiClientTests
         var client = CreateClient(handler);
 
         var ex = await Assert.ThrowsAsync<TranscriberApiException>(() =>
-            client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "de", "verbatim", false, CancellationToken.None));
+            client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "de", "verbatim", false, null, CancellationToken.None));
 
         Assert.Contains("language must be one of", ex.Message, StringComparison.Ordinal);
         Assert.Equal(422, ex.StatusCode);
@@ -80,7 +127,7 @@ public class TranscriberApiClientTests
         var client = CreateClient(handler);
 
         var ex = await Assert.ThrowsAsync<TranscriberApiException>(() =>
-            client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "ko", "verbatim", false, CancellationToken.None));
+            client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "ko", "verbatim", false, null, CancellationToken.None));
 
         Assert.Equal(500, ex.Message.Length);
         Assert.Equal(400, ex.StatusCode);
@@ -95,7 +142,7 @@ public class TranscriberApiClientTests
 
         var client = CreateClient(handler);
 
-        var jobId = await client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "ko", "verbatim", false, CancellationToken.None);
+        var jobId = await client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "ko", "verbatim", false, null, CancellationToken.None);
 
         var ex = await Assert.ThrowsAsync<TranscriberApiException>(() => client.WaitForCompletionAsync(jobId, CancellationToken.None));
         Assert.Contains("model crashed", ex.Message, StringComparison.Ordinal);
@@ -110,7 +157,7 @@ public class TranscriberApiClientTests
 
         var client = CreateClient(handler);
 
-        var jobId = await client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "ko", "verbatim", false, CancellationToken.None);
+        var jobId = await client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "ko", "verbatim", false, null, CancellationToken.None);
 
         var ex = await Assert.ThrowsAsync<TranscriberApiException>(() => client.WaitForCompletionAsync(jobId, CancellationToken.None));
         Assert.Contains("no longer exists", ex.Message, StringComparison.Ordinal);
@@ -127,7 +174,7 @@ public class TranscriberApiClientTests
 
         var client = CreateClient(handler);
 
-        var jobId = await client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "ko", "verbatim", false, CancellationToken.None);
+        var jobId = await client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "ko", "verbatim", false, null, CancellationToken.None);
         await client.WaitForCompletionAsync(jobId, CancellationToken.None);
     }
 
@@ -144,7 +191,7 @@ public class TranscriberApiClientTests
 
         var client = CreateClient(handler);
 
-        var jobId = await client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "ko", "verbatim", false, CancellationToken.None);
+        var jobId = await client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "ko", "verbatim", false, null, CancellationToken.None);
         await Assert.ThrowsAsync<HttpRequestException>(() => client.WaitForCompletionAsync(jobId, CancellationToken.None));
     }
 
@@ -158,10 +205,10 @@ public class TranscriberApiClientTests
 
         var client = CreateClient(handler);
 
-        var jobId = await client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "ko", "verbatim", false, CancellationToken.None);
+        var jobId = await client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "ko", "verbatim", false, null, CancellationToken.None);
         await client.WaitForCompletionAsync(jobId, CancellationToken.None);
 
-        var ex = await Assert.ThrowsAsync<TranscriberApiException>(() => client.DownloadSrtAsync(jobId, CancellationToken.None));
+        var ex = await Assert.ThrowsAsync<TranscriberApiException>(() => client.DownloadSrtAsync(jobId, "original", CancellationToken.None));
         Assert.Contains("empty", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -184,7 +231,7 @@ public class TranscriberApiClientTests
             .Enqueue(HttpStatusCode.Accepted, "{\"id\":\"abc\"}");
 
         var client = CreateClient(handler, new Uri(baseUri));
-        await client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "ko", "verbatim", false, CancellationToken.None);
+        await client.SubmitAsync(new MemoryStream(new byte[] { 1 }), "M.flac", "ko", "verbatim", false, null, CancellationToken.None);
 
         Assert.Equal("http://192.168.0.119:3562/v1/transcriptions", handler.Requests[0].Uri.ToString());
     }

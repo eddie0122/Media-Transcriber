@@ -46,6 +46,7 @@ public sealed class TranscriberApiClient
         string language,
         string transcriptMode,
         bool wordTimestamps,
+        string? translateTo,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(audio);
@@ -57,6 +58,10 @@ public sealed class TranscriberApiClient
         form.Add(new StringContent(language, Encoding.UTF8), "language");
         form.Add(new StringContent(transcriptMode, Encoding.UTF8), "transcript_mode");
         form.Add(new StringContent(wordTimestamps ? "true" : "false", Encoding.UTF8), "word_timestamps");
+        if (!string.IsNullOrEmpty(translateTo))
+        {
+            form.Add(new StringContent(translateTo, Encoding.UTF8), "translate_to");
+        }
 
         var (statusCode, body) = await SendAsync(HttpMethod.Post, "v1/transcriptions", form, ct).ConfigureAwait(false);
 
@@ -143,19 +148,32 @@ public sealed class TranscriberApiClient
     /// Downloads the finished transcript as SRT.
     /// </summary>
     /// <param name="jobId">Job id.</param>
+    /// <param name="variant">Transcript variant: <c>original</c>, <c>translation</c> or <c>bilingual</c>.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The SRT document.</returns>
-    public async Task<string> DownloadSrtAsync(string jobId, CancellationToken ct)
+    public async Task<string> DownloadSrtAsync(string jobId, string variant, CancellationToken ct)
     {
+        var path = "v1/transcriptions/" + Uri.EscapeDataString(jobId) + "/transcript?format=srt";
+        if (!string.Equals(variant, "original", StringComparison.Ordinal))
+        {
+            path += "&variant=" + Uri.EscapeDataString(variant);
+        }
+
         var (statusCode, body) = await SendAsync(
             HttpMethod.Get,
-            "v1/transcriptions/" + Uri.EscapeDataString(jobId) + "/transcript?format=srt",
+            path,
             content: null,
             ct,
             perRequestTimeout: RequestTimeout).ConfigureAwait(false);
 
         // The API serves UTF-8; force UTF-8 decoding regardless of the response charset.
         var srt = body;
+        if (statusCode == HttpStatusCode.Conflict)
+        {
+            var detail = TryReadDetail(srt) ?? (string.IsNullOrWhiteSpace(srt) ? "no detail" : Truncate(srt, 500));
+            throw new TranscriberApiException($"translation unavailable: {detail}", (int)statusCode);
+        }
+
         if (!IsSuccess(statusCode))
         {
             throw CreateException(statusCode, srt, $"downloading the transcript of job {jobId} failed");

@@ -17,6 +17,15 @@
                     <div class="fieldDescription">verbatim keeps filler words; clean removes them.</div>
                 </div>
 
+                <div class="selectContainer">
+                    <label class="selectLabel" for="TranslationLayout">Translation layout</label>
+                    <select id="TranslationLayout" name="TranslationLayout" is="emby-select">
+                        <option value="translation">Translation only</option>
+                        <option value="bilingual">Translation + original</option>
+                    </select>
+                    <div class="fieldDescription">Layout of AI translation subtitles: translated text only, or each translated line followed by the original line.</div>
+                </div>
+
                 <div class="inputContainer">
                     <label class="inputLabel inputLabelUnfocused" for="JobTimeoutMinutes">Job timeout (minutes)</label>
                     <input id="JobTimeoutMinutes" name="JobTimeoutMinutes" type="number" min="1" step="1" is="emby-input" />
@@ -74,6 +83,7 @@
             ApiClient.getPluginConfiguration(MediaTranscriberConfig.pluginUniqueId).then(function (config) {
                 page.querySelector('#ApiUrl').value = config.ApiUrl || '';
                 page.querySelector('#TranscriptMode').value = config.TranscriptMode || 'verbatim';
+                page.querySelector('#TranslationLayout').value = config.TranslationLayout || 'translation';
                 page.querySelector('#WordTimestamps').checked = !!config.WordTimestamps;
                 page.querySelector('#AllowAutomatedSearch').checked = !!config.AllowAutomatedSearch;
                 page.querySelector('#DeleteJobAfterDownload').checked = !!config.DeleteJobAfterDownload;
@@ -90,6 +100,7 @@
             ApiClient.getPluginConfiguration(MediaTranscriberConfig.pluginUniqueId).then(function (config) {
                 config.ApiUrl = form.querySelector('#ApiUrl').value.trim();
                 config.TranscriptMode = form.querySelector('#TranscriptMode').value;
+                config.TranslationLayout = form.querySelector('#TranslationLayout').value;
                 config.WordTimestamps = form.querySelector('#WordTimestamps').checked;
                 config.AllowAutomatedSearch = form.querySelector('#AllowAutomatedSearch').checked;
                 config.DeleteJobAfterDownload = form.querySelector('#DeleteJobAfterDownload').checked;

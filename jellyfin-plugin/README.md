@@ -2,12 +2,20 @@
 
 A Jellyfin 10.11 plugin that registers the **Media Transcriber** API as a native subtitle
 provider. On a movie or episode page, open ⋯ → *Edit subtitles*, pick a language and hit
-*Search*: the plugin offers one result, **"AI transcription"**. Downloading it
+*Search*. The plugin offers **"AI transcription"** and, when the item's audio language
+differs from the requested one, one **"AI translation (S → L)"** result per known source
+language (plus an `auto → L` result when the audio language is unknown). Downloading a
+result
 
 1. extracts the audio track with Jellyfin's own ffmpeg to a small mono 16 kHz FLAC file,
 2. uploads that file to the Media Transcriber API and waits for the job to finish, and
 3. returns the SRT to Jellyfin, which saves it next to the media file (e.g.
    `Movie (2020).kor.srt`) through its normal subtitle-download path.
+
+A translation result transcribes the audio in its own language and asks the API to
+translate the cues into the requested language. The **Translation layout** setting picks
+translation-only subtitles or bilingual subtitles (each translated line followed by the
+original line).
 
 There is no web-client JavaScript injection and no custom button: everything goes through
 Jellyfin's standard subtitle search and download flow. The provider registers itself with
@@ -20,6 +28,9 @@ subtitle providers by reflection.
 - The Media Transcriber API must be reachable from the Jellyfin host, for example
   `http://192.168.0.119:3562`. It is the API in this repository, configured with
   `API_BASE_URL`/`API_PORT` in the repo's `.env` and started with `docker compose up`.
+- For **AI translation** the API needs an LLM: set `TRANSLATION_MODEL` in the repo's
+  `.env` and keep LM Studio running with that model loaded. The plain "AI transcription"
+  results work without it.
 - Docker on the machine that builds the plugin (no local .NET SDK is needed).
 
 The API has **no authentication**. Keep it on a trusted LAN.
@@ -93,6 +104,9 @@ Dashboard → **Plugins** → **Media Transcriber**:
 
 - **API URL** — address of the Media Transcriber API, e.g. `http://192.168.0.119:3562`.
 - **Transcript mode** — `verbatim` (keeps filler words) or `clean`.
+- **Translation layout** — `translation` (translated text only) or `bilingual` (each
+  translated line followed by the original line). Any other value is treated as
+  `translation`.
 - **Word timestamps** — ask the API for word-level timestamps.
 - **Job timeout** — total limit for extraction, upload, transcription and download.
 - **Poll interval** — how often to ask the API for the job status.
@@ -109,7 +123,12 @@ movie or episode file.
 ## Use
 
 Movie page → ⋯ → *Edit subtitles* → choose Korean, English, Japanese or Chinese → *Search* →
-download **"AI transcription"**. Jellyfin saves it as `<movie>.<lang>.srt`.
+download **"AI transcription"**, or an **"AI translation (S → L)"** result (for example a
+Korean subtitle on an English movie). Jellyfin saves the result as `<movie>.<lang>.srt`.
+
+The subtitle language field can be `ko`, `en`, `ja`, `zh` or `auto`; `auto` lets the API
+detect the source language. If the detected language already equals the requested one,
+the API returns the cues unchanged.
 
 ## Troubleshooting
 
@@ -117,6 +136,10 @@ download **"AI transcription"**. Jellyfin saves it as `<movie>.<lang>.srt`.
   that the plugin shows as *Active* under Dashboard → **Plugins**, that Jellyfin has been
   restarted since it was installed, and that the installed version is **1.0.1.0 or newer**.
   Versions before 1.0.1.0 did not register the subtitle provider with Jellyfin.
+- **An AI translation result fails with 503 "translation is not configured"** — the API
+  has no translation model. Set `TRANSLATION_MODEL` in the repo's `.env` (matching the
+  model loaded in LM Studio), restart the API, and try again. Plain "AI transcription"
+  results are not affected.
 
 ## Notes
 

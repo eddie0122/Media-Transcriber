@@ -18,6 +18,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public string TranscriptMode { get; set; } = "verbatim";
 
     /// <summary>
+    /// Gets or sets the translated subtitle layout: <c>translation</c> (translated text only)
+    /// or <c>bilingual</c> (translation line plus original line). Any other value is treated
+    /// as <c>translation</c>.
+    /// </summary>
+    public string TranslationLayout { get; set; } = "translation";
+
+    /// <summary>
     /// Gets or sets a value indicating whether the API should return word timestamps.
     /// </summary>
     public bool WordTimestamps { get; set; } = true;
