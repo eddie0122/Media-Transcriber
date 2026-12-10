@@ -2,10 +2,12 @@
 
 A Jellyfin 10.11 plugin that registers the **Media Transcriber** API as a native subtitle
 provider. On a movie or episode page, open ⋯ → *Edit subtitles*, pick a language and hit
-*Search*. The plugin offers **"AI transcription"** and, when the item's audio language
-differs from the requested one, one **"AI translation (S → L)"** result per known source
-language (plus an `auto → L` result when the audio language is unknown). Downloading a
-result
+*Search*. The language you pick is the **destination** (the language of the returned
+subtitles); the **source** (spoken) language is chosen by picking a result. The search
+lists one result per possible source language: an **"AI transcription (L)"** when the
+source is the destination itself, an **"AI translation (S → L)"** for the other source
+languages, and an **"AI auto-detect → L (mixed languages)"** result that lets the API
+detect the spoken language per segment. Downloading a result
 
 1. extracts the audio track with Jellyfin's own ffmpeg to a small mono 16 kHz FLAC file,
 2. uploads that file to the Media Transcriber API and waits for the job to finish, and
@@ -112,6 +114,9 @@ Dashboard → **Plugins** → **Media Transcriber**:
 - **Poll interval** — how often to ask the API for the job status.
 - **Allow automated search** — when off (default), Jellyfin's scheduled *Download missing
   subtitles* task and library scans never start transcriptions.
+- **Offer every source language in subtitle search** — when on (default), the search offers
+  `ko`, `en`, `ja` and `zh` as source languages plus `auto`; when off, only the languages of
+  the item's tagged audio tracks plus `auto` are offered.
 - **Delete job after download** — remove the finished job from the API after the SRT is fetched.
 
 ## Library settings
@@ -122,13 +127,23 @@ movie or episode file.
 
 ## Use
 
-Movie page → ⋯ → *Edit subtitles* → choose Korean, English, Japanese or Chinese → *Search* →
-download **"AI transcription"**, or an **"AI translation (S → L)"** result (for example a
-Korean subtitle on an English movie). Jellyfin saves the result as `<movie>.<lang>.srt`.
+Movie page → ⋯ → *Edit subtitles* → choose Korean, English, Japanese or Chinese → *Search*.
+The chosen language is the **destination**; pick the result that matches the audio's source
+language:
 
-The subtitle language field can be `ko`, `en`, `ja`, `zh` or `auto`; `auto` lets the API
-detect the source language. If the detected language already equals the requested one,
-the API returns the cues unchanged.
+- **"AI transcription (L)"** — transcribe the audio when it is already in L.
+- **"AI translation (S → L)"** — transcribe the audio in S and translate it into L. The
+  comment names the audio track that will be used, or warns that no track is tagged S (the
+  default track is used).
+- **"AI auto-detect → L (mixed languages)"** — detect the spoken language per segment and
+  translate every line into L, keeping lines already in L unchanged. Useful for videos that
+  mix several languages.
+
+Jellyfin saves the result as `<movie>.<lang>.srt`.
+
+The source language sent to the API can be `ko`, `en`, `ja`, `zh` or `auto`; `auto` lets
+the API detect the spoken language. If the detected language already equals the requested
+one, the API returns the cues unchanged.
 
 ## Troubleshooting
 

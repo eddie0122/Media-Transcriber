@@ -56,6 +56,14 @@
 
                 <div class="checkboxContainer">
                     <label class="emby-checkbox-label">
+                        <input id="ShowAllSourceLanguages" name="ShowAllSourceLanguages" type="checkbox" is="emby-checkbox" />
+                        <span>Offer every source language in subtitle search</span>
+                    </label>
+                    <div class="fieldDescription">Off: only the languages of the audio tracks, plus auto.</div>
+                </div>
+
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
                         <input id="DeleteJobAfterDownload" name="DeleteJobAfterDownload" type="checkbox" is="emby-checkbox" />
                         <span>Delete job after download</span>
                     </label>
@@ -86,6 +94,7 @@
                 page.querySelector('#TranslationLayout').value = config.TranslationLayout || 'translation';
                 page.querySelector('#WordTimestamps').checked = !!config.WordTimestamps;
                 page.querySelector('#AllowAutomatedSearch').checked = !!config.AllowAutomatedSearch;
+                page.querySelector('#ShowAllSourceLanguages').checked = !!config.ShowAllSourceLanguages;
                 page.querySelector('#DeleteJobAfterDownload').checked = !!config.DeleteJobAfterDownload;
                 page.querySelector('#JobTimeoutMinutes').value = config.JobTimeoutMinutes;
                 page.querySelector('#PollIntervalSeconds').value = config.PollIntervalSeconds;
@@ -103,6 +112,7 @@
                 config.TranslationLayout = form.querySelector('#TranslationLayout').value;
                 config.WordTimestamps = form.querySelector('#WordTimestamps').checked;
                 config.AllowAutomatedSearch = form.querySelector('#AllowAutomatedSearch').checked;
+                config.ShowAllSourceLanguages = form.querySelector('#ShowAllSourceLanguages').checked;
                 config.DeleteJobAfterDownload = form.querySelector('#DeleteJobAfterDownload').checked;
                 config.JobTimeoutMinutes = parseInt(form.querySelector('#JobTimeoutMinutes').value, 10) || 360;
                 config.PollIntervalSeconds = parseInt(form.querySelector('#PollIntervalSeconds').value, 10) || 5;

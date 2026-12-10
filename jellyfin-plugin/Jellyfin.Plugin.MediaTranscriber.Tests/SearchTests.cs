@@ -39,7 +39,10 @@ public class SearchTests : IDisposable
             _ => false,
             AudioLanguages("kor"));
 
-        var result = Assert.Single(results);
+        // Default config: the tagged ko track, auto, then en/ja/zh as extra sources.
+        Assert.Equal(5, results.Count);
+
+        var result = Assert.Single(results, r => r.AiTranslated != true);
         Assert.Matches(new Regex("^[0-9a-f]+$"), result.Id);
         Assert.Equal("Media Transcriber", result.ProviderName);
         Assert.Equal("srt", result.Format);
@@ -61,12 +64,16 @@ public class SearchTests : IDisposable
             File.Exists,
             key =>
             {
-                Assert.Contains("|ko|ko||verbatim|True|", key, StringComparison.Ordinal);
+                if (key.Contains("|ko|ko|", StringComparison.Ordinal))
+                {
+                    Assert.Contains("|ko|ko||verbatim|True|", key, StringComparison.Ordinal);
+                }
+
                 return true;
             },
             AudioLanguages("kor"));
 
-        var result = Assert.Single(results);
+        var result = Assert.Single(results, r => r.AiTranslated != true);
         Assert.Contains("Ready", result.Comment, StringComparison.Ordinal);
     }
 
@@ -75,9 +82,10 @@ public class SearchTests : IDisposable
     {
         var request = MakeRequest();
 
-        var result = Assert.Single(MediaTranscriberSubtitleProvider.BuildSearchResults(
-            request, new PluginConfiguration(), File.Exists, _ => false, AudioLanguages("kor")));
+        var results = MediaTranscriberSubtitleProvider.BuildSearchResults(
+            request, new PluginConfiguration(), File.Exists, _ => false, AudioLanguages("kor"));
 
+        var result = Assert.Single(results, r => r.AiTranslated != true);
         Assert.True(SubtitleRequestId.TryDecode(result.Id, out var decoded));
         Assert.Equal(_mediaFile, decoded!.MediaPath);
         Assert.Equal("ko", decoded.SourceLanguage);
@@ -106,12 +114,16 @@ public class SearchTests : IDisposable
         var request = MakeRequest();
         request.IsAutomated = true;
 
-        Assert.Single(MediaTranscriberSubtitleProvider.BuildSearchResults(
-            request,
-            new PluginConfiguration { AllowAutomatedSearch = true },
-            File.Exists,
-            _ => false,
-            AudioLanguages("kor")));
+        var result = Assert.Single(
+            MediaTranscriberSubtitleProvider.BuildSearchResults(
+                request,
+                new PluginConfiguration { AllowAutomatedSearch = true },
+                File.Exists,
+                _ => false,
+                AudioLanguages("kor")),
+            r => r.AiTranslated != true);
+
+        Assert.Contains("AI transcription (ko)", result.Name, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -176,8 +188,10 @@ public class SearchTests : IDisposable
     {
         var request = MakeRequest("ko", null);
 
-        var result = Assert.Single(MediaTranscriberSubtitleProvider.BuildSearchResults(
-            request, new PluginConfiguration(), File.Exists, _ => false, AudioLanguages("ko")));
+        var results = MediaTranscriberSubtitleProvider.BuildSearchResults(
+            request, new PluginConfiguration(), File.Exists, _ => false, AudioLanguages("ko"));
+
+        var result = Assert.Single(results, r => r.AiTranslated != true);
         Assert.Contains("(ko)", result.Name, StringComparison.Ordinal);
     }
 
@@ -191,8 +205,9 @@ public class SearchTests : IDisposable
             _ => false,
             AudioLanguages("eng"));
 
-        var result = Assert.Single(results);
-        Assert.Contains("AI translation (en → ko)", result.Name, StringComparison.Ordinal);
+        var result = Assert.Single(
+            results,
+            r => r.Name.Contains("AI translation (en → ko)", StringComparison.Ordinal));
         Assert.Equal("Cohere Transcribe 2 + LLM", result.Author);
         Assert.Equal("srt", result.Format);
         Assert.Equal("kor", result.ThreeLetterISOLanguageName);
@@ -216,7 +231,7 @@ public class SearchTests : IDisposable
             _ => false,
             AudioLanguages("eng"));
 
-        var result = Assert.Single(results);
+        var result = Assert.Single(results, r => r.AiTranslated != true);
         Assert.Contains("AI transcription (en)", result.Name, StringComparison.Ordinal);
         Assert.False(result.AiTranslated);
         Assert.False(result.MachineTranslated);
@@ -232,9 +247,12 @@ public class SearchTests : IDisposable
             _ => false,
             AudioLanguages("eng", "rus", "jpn"));
 
-        Assert.Equal(2, results.Count);
+        Assert.Equal(5, results.Count);
         Assert.Contains("AI translation (en → ko)", results[0].Name, StringComparison.Ordinal);
         Assert.Contains("AI translation (ja → ko)", results[1].Name, StringComparison.Ordinal);
+        Assert.Contains("AI auto-detect → ko", results[2].Name, StringComparison.Ordinal);
+        Assert.Contains("AI transcription (ko)", results[3].Name, StringComparison.Ordinal);
+        Assert.Contains("AI translation (zh → ko)", results[4].Name, StringComparison.Ordinal);
 
         Assert.True(SubtitleRequestId.TryDecode(results[0].Id, out var english));
         Assert.Equal("en", english!.SourceLanguage);
@@ -246,7 +264,7 @@ public class SearchTests : IDisposable
     }
 
     [Fact]
-    public void BuildSearchResults_UnknownAudioLanguages_OffersTranscriptionAndAutoTranslation()
+    public void BuildSearchResults_UnknownAudioLanguages_OffersAutoThenTranscription()
     {
         var results = MediaTranscriberSubtitleProvider.BuildSearchResults(
             MakeRequest("kor"),
@@ -255,21 +273,21 @@ public class SearchTests : IDisposable
             _ => false,
             AudioLanguages(new string?[] { null }));
 
-        Assert.Equal(2, results.Count);
-        Assert.Contains("AI transcription (ko)", results[0].Name, StringComparison.Ordinal);
-        Assert.False(results[0].AiTranslated);
+        Assert.Equal(5, results.Count);
+        Assert.Contains("AI auto-detect → ko (mixed languages)", results[0].Name, StringComparison.Ordinal);
+        Assert.True(results[0].AiTranslated);
 
-        Assert.Contains("AI translation (auto → ko)", results[1].Name, StringComparison.Ordinal);
-        Assert.True(results[1].AiTranslated);
+        Assert.Contains("AI transcription (ko)", results[1].Name, StringComparison.Ordinal);
+        Assert.False(results[1].AiTranslated);
 
-        Assert.True(SubtitleRequestId.TryDecode(results[1].Id, out var decoded));
+        Assert.True(SubtitleRequestId.TryDecode(results[0].Id, out var decoded));
         Assert.Equal("auto", decoded!.SourceLanguage);
         Assert.Equal("ko", decoded.TargetLanguage);
         Assert.True(decoded.IsTranslation);
     }
 
     [Fact]
-    public void BuildSearchResults_NoAudioStreams_OffersTranscriptionAndAutoTranslation()
+    public void BuildSearchResults_NoAudioStreams_OffersAutoThenTranscription()
     {
         var results = MediaTranscriberSubtitleProvider.BuildSearchResults(
             MakeRequest("kor"),
@@ -278,9 +296,9 @@ public class SearchTests : IDisposable
             _ => false,
             AudioLanguages());
 
-        Assert.Equal(2, results.Count);
-        Assert.Contains("AI transcription (ko)", results[0].Name, StringComparison.Ordinal);
-        Assert.Contains("AI translation (auto → ko)", results[1].Name, StringComparison.Ordinal);
+        Assert.Equal(5, results.Count);
+        Assert.Contains("AI auto-detect → ko (mixed languages)", results[0].Name, StringComparison.Ordinal);
+        Assert.Contains("AI transcription (ko)", results[1].Name, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -288,14 +306,16 @@ public class SearchTests : IDisposable
     {
         var results = MediaTranscriberSubtitleProvider.BuildSearchResults(
             MakeRequest("kor"),
-            new PluginConfiguration(),
+            new PluginConfiguration { ShowAllSourceLanguages = false },
             File.Exists,
             _ => false,
             _ => throw new InvalidOperationException("no streams"));
 
         Assert.Equal(2, results.Count);
-        Assert.Contains("AI transcription (ko)", results[0].Name, StringComparison.Ordinal);
-        Assert.Contains("AI translation (auto → ko)", results[1].Name, StringComparison.Ordinal);
+        Assert.Contains("AI auto-detect → ko (mixed languages)", results[0].Name, StringComparison.Ordinal);
+        Assert.True(results[0].AiTranslated);
+        Assert.Contains("AI transcription (ko)", results[1].Name, StringComparison.Ordinal);
+        Assert.False(results[1].AiTranslated);
     }
 
     [Fact]
@@ -314,8 +334,135 @@ public class SearchTests : IDisposable
             },
             AudioLanguages("eng"));
 
-        var key = Assert.Single(keys);
-        Assert.Contains("|en|ko|bilingual|verbatim|True|", key, StringComparison.Ordinal);
+        Assert.Contains(keys, key => key.Contains("|en|ko|bilingual|verbatim|True|", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void BuildSearchResults_ShowAllSourceLanguages_OffersEverySourceInOrder()
+    {
+        var results = MediaTranscriberSubtitleProvider.BuildSearchResults(
+            MakeRequest("kor"),
+            new PluginConfiguration(),
+            File.Exists,
+            _ => false,
+            AudioLanguages("eng"));
+
+        Assert.Equal(5, results.Count);
+
+        Assert.Contains("AI translation (en → ko)", results[0].Name, StringComparison.Ordinal);
+        Assert.True(results[0].AiTranslated);
+        Assert.StartsWith("Audio track: en.", results[0].Comment, StringComparison.Ordinal);
+
+        Assert.Contains("AI auto-detect → ko (mixed languages)", results[1].Name, StringComparison.Ordinal);
+        Assert.True(results[1].AiTranslated);
+
+        Assert.Contains("AI transcription (ko)", results[2].Name, StringComparison.Ordinal);
+        Assert.False(results[2].AiTranslated);
+
+        Assert.Contains("AI translation (ja → ko)", results[3].Name, StringComparison.Ordinal);
+        Assert.True(results[3].AiTranslated);
+        Assert.StartsWith("No audio track is tagged ja", results[3].Comment, StringComparison.Ordinal);
+
+        Assert.Contains("AI translation (zh → ko)", results[4].Name, StringComparison.Ordinal);
+        Assert.True(results[4].AiTranslated);
+
+        var expected = new (string Source, string Target)[]
+        {
+            ("en", "ko"),
+            ("auto", "ko"),
+            ("ko", "ko"),
+            ("ja", "ko"),
+            ("zh", "ko")
+        };
+        for (var i = 0; i < expected.Length; i++)
+        {
+            Assert.True(SubtitleRequestId.TryDecode(results[i].Id, out var decoded));
+            Assert.Equal(expected[i].Source, decoded!.SourceLanguage);
+            Assert.Equal(expected[i].Target, decoded.TargetLanguage);
+        }
+    }
+
+    [Fact]
+    public void BuildSearchResults_ShowAllSourceLanguages_TargetFirstWhenTagged()
+    {
+        var results = MediaTranscriberSubtitleProvider.BuildSearchResults(
+            MakeRequest("eng"),
+            new PluginConfiguration(),
+            File.Exists,
+            _ => false,
+            AudioLanguages("eng"));
+
+        Assert.Equal(5, results.Count);
+
+        Assert.Contains("AI transcription (en)", results[0].Name, StringComparison.Ordinal);
+        Assert.False(results[0].AiTranslated);
+
+        Assert.Contains("AI auto-detect → en (mixed languages)", results[1].Name, StringComparison.Ordinal);
+        Assert.True(results[1].AiTranslated);
+
+        Assert.Contains("AI translation (ko → en)", results[2].Name, StringComparison.Ordinal);
+        Assert.Contains("AI translation (ja → en)", results[3].Name, StringComparison.Ordinal);
+        Assert.Contains("AI translation (zh → en)", results[4].Name, StringComparison.Ordinal);
+
+        Assert.True(SubtitleRequestId.TryDecode(results[0].Id, out var decoded));
+        Assert.Equal("en", decoded!.SourceLanguage);
+        Assert.Equal("en", decoded.TargetLanguage);
+        Assert.False(decoded.IsTranslation);
+    }
+
+    [Fact]
+    public void BuildSearchResults_ShowAllSourceLanguagesDisabled_OffersTaggedSourcesAndAuto()
+    {
+        var results = MediaTranscriberSubtitleProvider.BuildSearchResults(
+            MakeRequest("kor"),
+            new PluginConfiguration { ShowAllSourceLanguages = false },
+            File.Exists,
+            _ => false,
+            AudioLanguages("eng", "jpn", "rus"));
+
+        Assert.Equal(3, results.Count);
+        Assert.Contains("AI translation (en → ko)", results[0].Name, StringComparison.Ordinal);
+        Assert.Contains("AI translation (ja → ko)", results[1].Name, StringComparison.Ordinal);
+        Assert.Contains("AI auto-detect → ko (mixed languages)", results[2].Name, StringComparison.Ordinal);
+        Assert.All(results, r => Assert.True(r.AiTranslated));
+    }
+
+    [Fact]
+    public void BuildSearchResults_ShowAllSourceLanguagesDisabled_UnknownAudio_OffersAutoThenTranscription()
+    {
+        var results = MediaTranscriberSubtitleProvider.BuildSearchResults(
+            MakeRequest("kor"),
+            new PluginConfiguration { ShowAllSourceLanguages = false },
+            File.Exists,
+            _ => false,
+            AudioLanguages(new string?[] { null }));
+
+        Assert.Equal(2, results.Count);
+        Assert.Contains("AI auto-detect → ko (mixed languages)", results[0].Name, StringComparison.Ordinal);
+        Assert.True(results[0].AiTranslated);
+        Assert.Contains("AI transcription (ko)", results[1].Name, StringComparison.Ordinal);
+        Assert.False(results[1].AiTranslated);
+
+        Assert.True(SubtitleRequestId.TryDecode(results[0].Id, out var auto));
+        Assert.Equal("auto", auto!.SourceLanguage);
+        Assert.Equal("ko", auto.TargetLanguage);
+    }
+
+    [Fact]
+    public void BuildSearchResults_AutoResult_CommentMentionsDetection()
+    {
+        var results = MediaTranscriberSubtitleProvider.BuildSearchResults(
+            MakeRequest("kor"),
+            new PluginConfiguration(),
+            File.Exists,
+            _ => false,
+            AudioLanguages("eng"));
+
+        var result = Assert.Single(
+            results,
+            r => r.Name.Contains("AI auto-detect", StringComparison.Ordinal));
+        Assert.Contains("Detects the spoken language", result.Comment, StringComparison.Ordinal);
+        Assert.Contains("lines already in ko are kept", result.Comment, StringComparison.Ordinal);
     }
 
     private static Func<string, IReadOnlyList<string?>> AudioLanguages(params string?[] languages) =>

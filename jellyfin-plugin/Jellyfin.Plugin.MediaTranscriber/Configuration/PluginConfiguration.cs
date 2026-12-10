@@ -36,6 +36,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool AllowAutomatedSearch { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether the subtitle search offers every source
+    /// language (ko, en, ja, zh, auto). When off, only the languages of the tagged audio
+    /// tracks plus auto are offered.
+    /// </summary>
+    public bool ShowAllSourceLanguages { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets the total time limit for extracting, uploading, transcribing and downloading.
     /// </summary>
     public int JobTimeoutMinutes { get; set; } = 360;

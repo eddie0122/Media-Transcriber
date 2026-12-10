@@ -187,41 +187,17 @@ public class MediaTranscriberSubtitleProvider : ISubtitleProvider
         var threeLetterLanguage = request.Language ?? string.Empty;
         var fileName = Path.GetFileNameWithoutExtension(mediaPath);
         var known = GetKnownLanguages(mediaPath, audioLanguages);
-        var results = new List<RemoteSubtitleInfo>();
+        var sourceLanguages = BuildSourceLanguageList(known, targetLanguage, config.ShowAllSourceLanguages);
+        var results = new List<RemoteSubtitleInfo>(sourceLanguages.Count);
 
-        // Keep offering plain transcription when no audio language is known, so files with
-        // untagged audio tracks behave as before.
-        if (known.Count == 0 || known.Contains(targetLanguage))
+        foreach (var sourceLanguage in sourceLanguages)
         {
-            results.Add(CreateResult(
-                new SubtitleRequest(mediaPath, targetLanguage, targetLanguage, threeLetterLanguage),
-                fileName,
-                isTranslation: false,
-                isReady,
-                config));
-        }
-
-        foreach (var sourceLanguage in known)
-        {
-            if (string.Equals(sourceLanguage, targetLanguage, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
+            var isTranslation = !string.Equals(sourceLanguage, targetLanguage, StringComparison.Ordinal);
             results.Add(CreateResult(
                 new SubtitleRequest(mediaPath, sourceLanguage, targetLanguage, threeLetterLanguage),
                 fileName,
-                isTranslation: true,
-                isReady,
-                config));
-        }
-
-        if (known.Count == 0)
-        {
-            results.Add(CreateResult(
-                new SubtitleRequest(mediaPath, "auto", targetLanguage, threeLetterLanguage),
-                fileName,
-                isTranslation: true,
+                isTranslation,
+                BuildSourceHint(sourceLanguage, targetLanguage, known),
                 isReady,
                 config));
         }
@@ -229,10 +205,74 @@ public class MediaTranscriberSubtitleProvider : ISubtitleProvider
         return results;
     }
 
+    private static List<string> BuildSourceLanguageList(
+        IReadOnlyList<string> known,
+        string targetLanguage,
+        bool showAllSourceLanguages)
+    {
+        var sourceLanguages = new List<string>();
+
+        // Audio-track languages first, in stream order, then auto and the fixed list.
+        foreach (var language in known)
+        {
+            if (!sourceLanguages.Contains(language))
+            {
+                sourceLanguages.Add(language);
+            }
+        }
+
+        if (!sourceLanguages.Contains("auto"))
+        {
+            sourceLanguages.Add("auto");
+        }
+
+        if (showAllSourceLanguages)
+        {
+            foreach (var language in new[] { "ko", "en", "ja", "zh" })
+            {
+                if (!sourceLanguages.Contains(language))
+                {
+                    sourceLanguages.Add(language);
+                }
+            }
+        }
+        else if (known.Count == 0 && !sourceLanguages.Contains(targetLanguage))
+        {
+            // Keep offering plain transcription for untagged files.
+            sourceLanguages.Add(targetLanguage);
+        }
+
+        return sourceLanguages;
+    }
+
+    private static string BuildSourceHint(
+        string sourceLanguage,
+        string targetLanguage,
+        IReadOnlyList<string> known)
+    {
+        if (known.Contains(sourceLanguage))
+        {
+            return $"Audio track: {sourceLanguage}.";
+        }
+
+        if (string.Equals(sourceLanguage, "auto", StringComparison.Ordinal))
+        {
+            return $"Detects the spoken language per segment; lines already in {targetLanguage} are kept.";
+        }
+
+        if (known.Count > 0)
+        {
+            return $"No audio track is tagged {sourceLanguage}; the default track is used.";
+        }
+
+        return string.Empty;
+    }
+
     private static RemoteSubtitleInfo CreateResult(
         SubtitleRequest subtitleRequest,
         string fileName,
         bool isTranslation,
+        string sourceHint,
         Func<string, bool> isReady,
         PluginConfiguration config)
     {
@@ -246,19 +286,33 @@ public class MediaTranscriberSubtitleProvider : ISubtitleProvider
             ready = false;
         }
 
+        string name;
+        if (!isTranslation)
+        {
+            name = $"{fileName} - AI transcription ({subtitleRequest.TargetLanguage})";
+        }
+        else if (string.Equals(subtitleRequest.SourceLanguage, "auto", StringComparison.Ordinal))
+        {
+            name = $"{fileName} - AI auto-detect → {subtitleRequest.TargetLanguage} (mixed languages)";
+        }
+        else
+        {
+            name = $"{fileName} - AI translation ({subtitleRequest.SourceLanguage} → {subtitleRequest.TargetLanguage})";
+        }
+
+        var readyComment = ready
+            ? "Ready - transcribed earlier, downloads instantly."
+            : "Generated on demand. Long videos take several minutes; if the download times out, click it again later and it will resume.";
+
         return new RemoteSubtitleInfo
         {
             Id = SubtitleRequestId.Encode(subtitleRequest),
             ProviderName = ProviderName,
-            Name = isTranslation
-                ? $"{fileName} - AI translation ({subtitleRequest.SourceLanguage} → {subtitleRequest.TargetLanguage})"
-                : $"{fileName} - AI transcription ({subtitleRequest.TargetLanguage})",
+            Name = name,
             Format = "srt",
             ThreeLetterISOLanguageName = subtitleRequest.ThreeLetterLanguage,
             Author = isTranslation ? "Cohere Transcribe 2 + LLM" : "Cohere Transcribe 2",
-            Comment = ready
-                ? "Ready - transcribed earlier, downloads instantly."
-                : "Generated on demand. Long videos take several minutes; if the download times out, click it again later and it will resume.",
+            Comment = string.IsNullOrEmpty(sourceHint) ? readyComment : sourceHint + " " + readyComment,
             DateCreated = DateTime.UtcNow,
             IsHashMatch = true,
             AiTranslated = isTranslation,
