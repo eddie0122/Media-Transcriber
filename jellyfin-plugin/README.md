@@ -10,7 +10,9 @@ provider. On a movie or episode page, open ⋯ → *Edit subtitles*, pick a lang
    `Movie (2020).kor.srt`) through its normal subtitle-download path.
 
 There is no web-client JavaScript injection and no custom button: everything goes through
-Jellyfin's standard subtitle search and download flow.
+Jellyfin's standard subtitle search and download flow. The provider registers itself with
+Jellyfin's DI container through `IPluginServiceRegistrator`; Jellyfin 10.11 does not discover
+subtitle providers by reflection.
 
 ## Requirements
 
@@ -65,6 +67,11 @@ task picks them up automatically.
 2. Run `CHANGELOG="What changed" jellyfin-plugin/build.sh`.
 3. Jellyfin shows the update on Dashboard → **Plugins** (or via its plugin-update task).
 
+If you already have 1.0.0.0 installed, open Dashboard → **Plugins** and update **Media
+Transcriber** to 1.0.1.0 (or uninstall 1.0.0.0 and install 1.0.1.0 from the **Catalog**), then
+restart Jellyfin. 1.0.0.0 did not register the subtitle provider, so it never appeared under
+*Subtitle downloads*.
+
 The repository manifest is served by the API **without authentication**, the same as the
 rest of the API. Keep it on a trusted LAN.
 
@@ -103,6 +110,13 @@ movie or episode file.
 
 Movie page → ⋯ → *Edit subtitles* → choose Korean, English, Japanese or Chinese → *Search* →
 download **"AI transcription"**. Jellyfin saves it as `<movie>.<lang>.srt`.
+
+## Troubleshooting
+
+- **"Media Transcriber" is missing from the library's *Subtitle downloads* list** — check
+  that the plugin shows as *Active* under Dashboard → **Plugins**, that Jellyfin has been
+  restarted since it was installed, and that the installed version is **1.0.1.0 or newer**.
+  Versions before 1.0.1.0 did not register the subtitle provider with Jellyfin.
 
 ## Notes
 
