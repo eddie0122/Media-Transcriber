@@ -16,10 +16,18 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from .config import Settings, load_settings
-from .formats import build_cues, to_srt, to_txt, to_vtt
+from .formats import (
+    bilingual_cues,
+    build_cues,
+    cues_to_txt,
+    to_srt,
+    to_txt,
+    to_vtt,
+)
 from .inference_client import InferenceClient
 from .media import MediaError, probe
 from .store import JobStore
+from .translator import Translator
 from .worker import Worker
 
 logger = logging.getLogger("app.main")
@@ -28,6 +36,8 @@ UPLOAD_CHUNK_SIZE = 1024 * 1024
 LANGUAGES = {"ko", "en", "ja", "zh", "auto"}
 TRANSCRIPT_MODES = {"verbatim", "clean"}
 TRANSCRIPT_FORMATS = ("json", "txt", "srt", "vtt")
+TRANSLATE_LANGUAGES = {"ko", "en", "ja", "zh"}
+TRANSCRIPT_VARIANTS = ("original", "translation", "bilingual")
 
 _EXTENSION_RE = re.compile(r"[A-Za-z0-9]{1,8}")
 _PLUGIN_ZIP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.zip")
@@ -39,6 +49,7 @@ def _job_payload(job: dict[str, Any], include_result: bool = False) -> dict[str,
         "status": job["status"],
         "filename": job["filename"],
         "language": job["language"],
+        "translate_to": job.get("translate_to"),
         "transcript_mode": job["transcript_mode"],
         "word_timestamps": bool(job["word_timestamps"]),
         "media_duration": job["media_duration"],
@@ -67,9 +78,11 @@ def _ascii_filename(name: str) -> str:
     return cleaned.replace('"', "_").replace("\\", "_") or "transcript"
 
 
-def _content_disposition(filename: str | None, extension: str) -> str:
+def _content_disposition(
+    filename: str | None, extension: str, lang: str | None = None
+) -> str:
     stem = Path(filename or "transcript").stem or "transcript"
-    full_name = f"{stem}.{extension}"
+    full_name = f"{stem}.{lang}.{extension}" if lang else f"{stem}.{extension}"
     if full_name.isascii() and all(32 <= ord(char) < 127 for char in full_name):
         return f'inline; filename="{_ascii_filename(full_name)}"'
     fallback = _ascii_filename(
@@ -89,12 +102,27 @@ def _media_type_for(fmt: str) -> str:
 
 
 def create_app(
-    settings: Settings | None = None, client: InferenceClient | None = None
+    settings: Settings | None = None,
+    client: InferenceClient | None = None,
+    translator: Translator | None = None,
 ) -> FastAPI:
     settings = settings or load_settings()
     inference = client if client is not None else InferenceClient(
         settings.inference_url, settings.inference_timeout_s
     )
+    if translator is None and settings.translation_configured:
+        translator = Translator(
+            settings.translation_base_url,
+            settings.translation_model or "",
+            settings.translation_api_key,
+            settings.translation_batch_size,
+            settings.translation_timeout_s,
+        )
+    translation_info = {
+        "configured": settings.translation_configured,
+        "model": settings.translation_model,
+        "base_url": settings.translation_base_url,
+    }
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -104,7 +132,7 @@ def create_app(
         requeued = store.requeue_interrupted()
         if requeued:
             logger.info("requeued %d interrupted job(s)", requeued)
-        worker = Worker(store, inference, settings)
+        worker = Worker(store, inference, settings, translator=translator)
         application.state.store = store
         application.state.worker = worker
         application.state.settings = settings
@@ -129,8 +157,16 @@ def create_app(
         try:
             info = await inference.health()
         except Exception as exc:  # degraded, not an API failure
-            return {"status": "degraded", "inference": {"error": str(exc)}}
-        return {"status": "ok", "inference": info}
+            return {
+                "status": "degraded",
+                "inference": {"error": str(exc)},
+                "translation": dict(translation_info),
+            }
+        return {
+            "status": "ok",
+            "inference": info,
+            "translation": dict(translation_info),
+        }
 
     @api.get("/jellyfin/manifest.json")
     async def jellyfin_manifest(request: Request) -> JSONResponse:
@@ -203,6 +239,7 @@ def create_app(
         language: str = Form("auto"),
         transcript_mode: str = Form("verbatim"),
         word_timestamps: bool = Form(True),
+        translate_to: str = Form(""),
     ) -> JSONResponse:
         if language not in LANGUAGES:
             raise HTTPException(
@@ -219,6 +256,20 @@ def create_app(
                     "transcript_mode must be one of: "
                     + ", ".join(sorted(TRANSCRIPT_MODES))
                 ),
+            )
+        target = translate_to.strip().lower() or None
+        if target is not None and target not in TRANSLATE_LANGUAGES:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "translate_to must be one of: "
+                    + ", ".join(sorted(TRANSLATE_LANGUAGES))
+                ),
+            )
+        if target is not None and not settings.translation_configured:
+            raise HTTPException(
+                status_code=503,
+                detail="translation is not configured (set TRANSLATION_MODEL)",
             )
 
         store: JobStore = request.app.state.store
@@ -277,6 +328,7 @@ def create_app(
             word_timestamps=word_timestamps,
             media_duration=media_info["duration"],
             job_id=job_id,
+            translate_to=target,
         )
         worker.wake()
         return JSONResponse(_job_payload(job), status_code=202)
@@ -306,11 +358,20 @@ def create_app(
         job_id: str,
         request: Request,
         format: str = Query("json"),
+        variant: str = Query("original"),
     ) -> Response:
         if format not in TRANSCRIPT_FORMATS:
             raise HTTPException(
                 status_code=422,
                 detail="format must be one of: " + ", ".join(TRANSCRIPT_FORMATS),
+            )
+        if variant not in TRANSCRIPT_VARIANTS:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "variant must be one of: "
+                    + ", ".join(TRANSCRIPT_VARIANTS)
+                ),
             )
         store: JobStore = request.app.state.store
         job = store.get(job_id)
@@ -326,20 +387,56 @@ def create_app(
                 status_code=500, detail="transcript result is missing"
             )
 
+        if format == "json":
+            return JSONResponse(
+                result,
+                headers={
+                    "Content-Disposition": _content_disposition(
+                        job["filename"], format
+                    )
+                },
+            )
+
+        translation = None
+        lang = None
+        if variant != "original":
+            translation = result.get("translation")
+            if not translation:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        result.get("translation_error")
+                        or "no translation was requested for this job"
+                    ),
+                )
+            lang = translation.get("language")
+
         headers = {
             "Content-Disposition": _content_disposition(
-                job["filename"], format
+                job["filename"], format, lang
             )
         }
-        if format == "json":
-            return JSONResponse(result, headers=headers)
         if format == "txt":
+            if variant == "original":
+                body = to_txt(result)
+            elif variant == "translation":
+                body = str(translation.get("text") or "").rstrip("\n") + "\n"
+            else:
+                body = cues_to_txt(
+                    bilingual_cues(build_cues(result), translation["cues"])
+                )
             return Response(
-                content=to_txt(result),
+                content=body,
                 media_type=_media_type_for("txt"),
                 headers=headers,
             )
-        cues = build_cues(result)
+
+        if variant == "original":
+            cues = build_cues(result)
+        elif variant == "translation":
+            cues = translation["cues"]
+        else:
+            cues = bilingual_cues(build_cues(result), translation["cues"])
         body = to_srt(cues) if format == "srt" else to_vtt(cues)
         return Response(
             content=body,

@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from app.formats import build_cues, to_srt, to_txt, to_vtt
+from app.formats import (
+    bilingual_cues,
+    build_cues,
+    cues_to_txt,
+    to_srt,
+    to_txt,
+    to_vtt,
+)
 
 
 def result(*segments):
@@ -161,3 +168,48 @@ def test_timestamp_hours():
     assert "00:00:00,000 --> 01:01:01,500" in srt
     vtt = to_vtt(cues)
     assert "00:00:00.000 --> 01:01:01.500" in vtt
+
+
+def test_bilingual_cues_puts_translation_first():
+    original = [
+        {"start": 0.0, "end": 1.0, "text": "안녕하세요."},
+        {"start": 1.0, "end": 2.0, "text": "반갑습니다."},
+    ]
+    translated = [
+        {"start": 0.0, "end": 1.0, "text": "Hello."},
+        {"start": 1.0, "end": 2.0, "text": "Nice to meet you."},
+    ]
+    cues = bilingual_cues(original, translated)
+    assert cues == [
+        {"start": 0.0, "end": 1.0, "text": "Hello.\n안녕하세요."},
+        {"start": 1.0, "end": 2.0, "text": "Nice to meet you.\n반갑습니다."},
+    ]
+
+
+def test_bilingual_cues_keeps_one_line_when_equal():
+    original = [{"start": 0.0, "end": 1.0, "text": "Hello."}]
+    translated = [{"start": 0.0, "end": 1.0, "text": "Hello. "}]
+    assert bilingual_cues(original, translated) == [
+        {"start": 0.0, "end": 1.0, "text": "Hello."}
+    ]
+
+
+def test_bilingual_cues_uses_original_timings_and_pairs_by_index():
+    original = [
+        {"start": 0.0, "end": 1.0, "text": "a"},
+        {"start": 1.0, "end": 2.0, "text": "b"},
+        {"start": 2.0, "end": 3.0, "text": "c"},
+    ]
+    translated = [{"start": 9.0, "end": 9.5, "text": "A"}]
+    assert bilingual_cues(original, translated) == [
+        {"start": 0.0, "end": 1.0, "text": "A\na"}
+    ]
+
+
+def test_cues_to_txt_separates_paragraphs():
+    cues = [
+        {"start": 0.0, "end": 1.0, "text": "Hello."},
+        {"start": 1.0, "end": 2.0, "text": "Bye."},
+    ]
+    assert cues_to_txt(cues) == "Hello.\n\nBye.\n"
+    assert cues_to_txt([]) == "\n"

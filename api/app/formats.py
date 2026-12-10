@@ -137,6 +137,40 @@ def to_txt(result: dict[str, Any]) -> str:
     return text.rstrip("\n") + "\n"
 
 
+def bilingual_cues(
+    original: list[dict[str, Any]], translated: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Pair original and translated cues, translated text first.
+
+    Timings always come from the original cue. Cues are paired by index up to
+    the shorter of the two lists; identical texts are not duplicated.
+    """
+
+    cues: list[dict[str, Any]] = []
+    for source, target in zip(original, translated):
+        original_text = str(source.get("text") or "")
+        translated_text = str(target.get("text") or "")
+        text = (
+            original_text
+            if translated_text.strip() == original_text.strip()
+            else f"{translated_text}\n{original_text}"
+        )
+        cues.append(
+            {
+                "start": source["start"],
+                "end": source["end"],
+                "text": text,
+            }
+        )
+    return cues
+
+
+def cues_to_txt(cues: Iterable[dict[str, Any]]) -> str:
+    """Render cues as paragraphs separated by a blank line."""
+
+    return "\n\n".join(str(cue["text"]) for cue in cues) + "\n"
+
+
 def _timestamp(seconds: float, separator: str = ",") -> str:
     total_ms = int(round(max(0.0, seconds) * 1000))
     hours, remainder = divmod(total_ms, 3_600_000)
