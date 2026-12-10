@@ -48,6 +48,25 @@ Hugging Face.
 
 ## Quick start
 
+### Easiest: transcribe.sh
+
+One command transcribes a file and saves the transcripts to `./transcripts`.
+It starts the native inference service and the Docker API when they are down
+(the first inference start downloads the ~4.3 GB model), and leaves them
+running so the next run is fast:
+
+```bash
+./transcribe.sh media/meeting_korean.mp4
+./transcribe.sh -l ko -f all -o out meeting.mp4 interview.m4a
+./transcribe.sh -p meeting.mp4      # also print the plain text transcript
+./transcribe.sh --stop              # stop the inference service and the Docker API
+```
+
+Run `./transcribe.sh --help` for all options (`--language`, `--format`,
+`--output`, `--mode`, `--no-timestamps`, `--print`, `--no-start`).
+
+The manual way, if you prefer two terminals:
+
 Terminal 1 - native inference service (creates `inference/.venv` on first run):
 
 ```bash
