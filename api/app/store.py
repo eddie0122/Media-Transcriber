@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     started_at TEXT,
     completed_at TEXT,
     error TEXT,
+    translate_to TEXT,
     result_json TEXT
 )
 """
@@ -49,6 +50,14 @@ class JobStore:
         self._conn.row_factory = sqlite3.Row
         with self._lock, self._conn:
             self._conn.execute(_SCHEMA)
+            columns = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(jobs)")
+            }
+            if "translate_to" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE jobs ADD COLUMN translate_to TEXT"
+                )
 
     # -- helpers ---------------------------------------------------------
     @staticmethod
@@ -58,6 +67,7 @@ class JobStore:
             "status": row["status"],
             "filename": row["filename"],
             "language": row["language"],
+            "translate_to": row["translate_to"],
             "transcript_mode": row["transcript_mode"],
             "word_timestamps": bool(row["word_timestamps"]),
             "media_duration": row["media_duration"],
@@ -86,6 +96,7 @@ class JobStore:
         word_timestamps: bool,
         media_duration: float | None,
         job_id: str | None = None,
+        translate_to: str | None = None,
     ) -> dict[str, Any]:
         job_id = job_id or uuid.uuid4().hex
         created_at = utc_now()
@@ -94,8 +105,8 @@ class JobStore:
                 """
                 INSERT INTO jobs (
                     id, status, filename, language, transcript_mode,
-                    word_timestamps, media_duration, created_at
-                ) VALUES (?, 'queued', ?, ?, ?, ?, ?, ?)
+                    word_timestamps, media_duration, created_at, translate_to
+                ) VALUES (?, 'queued', ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -105,6 +116,7 @@ class JobStore:
                     1 if word_timestamps else 0,
                     media_duration,
                     created_at,
+                    translate_to,
                 ),
             )
             row = self._conn.execute(

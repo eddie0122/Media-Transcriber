@@ -9,8 +9,10 @@ from typing import Any
 
 from . import media
 from .config import Settings
+from .formats import build_cues
 from .inference_client import InferenceClient
 from .store import JobStore
+from .translator import Translator, translate_cues
 
 logger = logging.getLogger("app.worker")
 
@@ -21,11 +23,13 @@ class Worker:
         store: JobStore,
         client: InferenceClient,
         settings: Settings,
+        translator: Translator | None = None,
         poll_interval: float = 3.0,
     ) -> None:
         self.store = store
         self.client = client
         self.settings = settings
+        self.translator = translator
         self.poll_interval = poll_interval
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
@@ -85,6 +89,8 @@ class Worker:
                 job["transcript_mode"],
                 bool(job["word_timestamps"]),
             )
+            if job.get("translate_to"):
+                await self._translate(job, result)
             self.store.mark_completed(job_id, result)
             logger.info("job %s completed", job_id)
         except asyncio.CancelledError:
@@ -104,6 +110,43 @@ class Worker:
             # partially written audio.wav is overwritten by ffmpeg -y.
             if not cancelled and not self.settings.keep_media:
                 _remove_media(job_dir)
+
+    async def _translate(
+        self, job: dict[str, Any], result: dict[str, Any]
+    ) -> None:
+        """Attach a translation to ``result``; never fail the job."""
+
+        job_id = job["id"]
+        warnings = result.get("warnings")
+        if not isinstance(warnings, list):
+            warnings = []
+            result["warnings"] = warnings
+        source = (
+            job["language"]
+            if job["language"] != "auto"
+            else (result.get("language") or "auto")
+        )
+        try:
+            translation = await translate_cues(
+                self.translator,
+                build_cues(result),
+                source,
+                job["translate_to"],
+            )
+            result["translation"] = translation
+            warnings.extend(translation.get("warnings") or [])
+            logger.info(
+                "job %s translated to %s in %.1fs",
+                job_id,
+                job["translate_to"],
+                translation["processing_seconds"],
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("job %s translation failed: %s", job_id, exc)
+            result["translation_error"] = str(exc) or exc.__class__.__name__
+            warnings.append(f"translation failed: {result['translation_error']}")
 
 
 def _remove_media(job_dir: Path) -> None:

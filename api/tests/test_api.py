@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import shutil
 import subprocess
 import threading
@@ -15,6 +16,7 @@ from app.config import load_settings
 from app.inference_client import InferenceError
 from app.main import create_app
 from app.store import JobStore
+from app.translator import TranslationError
 
 FFMPEG = shutil.which("ffmpeg")
 
@@ -53,7 +55,7 @@ class FakeClient:
         self.block = block
         self.started = started
         self.health_error = health_error
-        self.result = RESULT if result is None else result
+        self.result = copy.deepcopy(RESULT) if result is None else result
         self.calls = []
 
     async def health(self):
@@ -79,9 +81,25 @@ class FakeClient:
         return self.result
 
 
-def make_app(tmp_path, client, **env):
+class FakeTranslator:
+    """Translator stand-in; mirrors ``Translator.translate_lines``."""
+
+    model = "fake-translator"
+
+    def __init__(self, *, fail=False):
+        self.fail = fail
+        self.calls = []
+
+    async def translate_lines(self, lines, source, target):
+        if self.fail:
+            raise TranslationError("llm down")
+        self.calls.append((list(lines), source, target))
+        return [f"T:{line}" for line in lines], []
+
+
+def make_app(tmp_path, client, translator=None, **env):
     settings = load_settings({"DATA_DIR": str(tmp_path), **env})
-    return create_app(settings=settings, client=client)
+    return create_app(settings=settings, client=client, translator=translator)
 
 
 @pytest.fixture(scope="module")
@@ -170,6 +188,27 @@ def test_health_ok(tmp_path):
     body = response.json()
     assert body["status"] == "ok"
     assert body["inference"]["model"].startswith("mlx-community/")
+    assert body["translation"]["configured"] is False
+    assert body["translation"]["model"] is None
+
+
+def test_health_translation_configured(tmp_path):
+    app = make_app(
+        tmp_path,
+        FakeClient(),
+        translator=FakeTranslator(),
+        TRANSLATION_MODEL="m",
+        TRANSLATION_BASE_URL="http://llm.test/v1",
+    )
+    with TestClient(app) as client:
+        response = client.get("/health")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["translation"] == {
+        "configured": True,
+        "model": "m",
+        "base_url": "http://llm.test/v1",
+    }
 
 
 def test_health_degraded(tmp_path):
@@ -180,6 +219,7 @@ def test_health_degraded(tmp_path):
     body = response.json()
     assert body["status"] == "degraded"
     assert "connection refused" in body["inference"]["error"]
+    assert body["translation"]["configured"] is False
 
 
 def test_upload_completes_and_renders_all_formats(tmp_path, audio_bytes):
@@ -476,3 +516,182 @@ def test_keep_media_keeps_source_files(tmp_path, audio_bytes):
     files = sorted(path.name for path in job_dir.iterdir())
     assert any(name.startswith("source") for name in files)
     assert "audio.wav" in files
+
+
+def test_upload_with_translation_renders_variants(tmp_path, audio_bytes):
+    fake = FakeTranslator()
+    app = make_app(
+        tmp_path,
+        FakeClient(),
+        translator=fake,
+        TRANSLATION_MODEL="m",
+    )
+    with TestClient(app) as client:
+        response = upload(client, audio_bytes, language="ko", translate_to="en")
+        assert response.status_code == 202, response.text
+        job = response.json()
+        assert job["translate_to"] == "en"
+        job_id = job["id"]
+
+        completed = wait_for_status(client, job_id, "completed")
+        translation = completed["result"]["translation"]
+        assert translation["language"] == "en"
+        assert translation["source_language"] == "ko"
+        assert translation["model"] == "fake-translator"
+        assert [cue["text"] for cue in translation["cues"]] == [
+            "T:안녕하세요.",
+            "T:반갑습니다.",
+        ]
+        assert fake.calls == [(["안녕하세요.", "반갑습니다."], "ko", "en")]
+
+        original_srt = client.get(
+            f"/v1/transcriptions/{job_id}/transcript?format=srt"
+        )
+        translated_srt = client.get(
+            f"/v1/transcriptions/{job_id}/transcript"
+            "?format=srt&variant=translation"
+        )
+        assert translated_srt.status_code == 200
+        assert translated_srt.text == (
+            "1\n"
+            "00:00:00,000 --> 00:00:00,500\n"
+            "T:안녕하세요.\n"
+            "\n"
+            "2\n"
+            "00:00:00,600 --> 00:00:01,000\n"
+            "T:반갑습니다.\n"
+        )
+        assert [
+            line for line in translated_srt.text.splitlines() if " --> " in line
+        ] == [
+            line for line in original_srt.text.splitlines() if " --> " in line
+        ]
+        assert (
+            translated_srt.headers["content-disposition"]
+            == 'inline; filename="clip.en.srt"'
+        )
+
+        bilingual_srt = client.get(
+            f"/v1/transcriptions/{job_id}/transcript"
+            "?format=srt&variant=bilingual"
+        )
+        assert bilingual_srt.status_code == 200
+        assert bilingual_srt.text == (
+            "1\n"
+            "00:00:00,000 --> 00:00:00,500\n"
+            "T:안녕하세요.\n"
+            "안녕하세요.\n"
+            "\n"
+            "2\n"
+            "00:00:00,600 --> 00:00:01,000\n"
+            "T:반갑습니다.\n"
+            "반갑습니다.\n"
+        )
+
+        translated_txt = client.get(
+            f"/v1/transcriptions/{job_id}/transcript"
+            "?format=txt&variant=translation"
+        )
+        assert translated_txt.status_code == 200
+        assert translated_txt.text == "T:안녕하세요. T:반갑습니다.\n"
+
+        bilingual_txt = client.get(
+            f"/v1/transcriptions/{job_id}/transcript"
+            "?format=txt&variant=bilingual"
+        )
+        assert bilingual_txt.status_code == 200
+        assert bilingual_txt.text == (
+            "T:안녕하세요.\n안녕하세요.\n\nT:반갑습니다.\n반갑습니다.\n"
+        )
+        assert (
+            bilingual_txt.headers["content-disposition"]
+            == 'inline; filename="clip.en.txt"'
+        )
+
+        json_response = client.get(
+            f"/v1/transcriptions/{job_id}/transcript?format=json"
+        )
+        assert json_response.status_code == 200
+        assert json_response.json()["translation"]["language"] == "en"
+
+        # Original output is unchanged when a translation exists.
+        original_txt = client.get(
+            f"/v1/transcriptions/{job_id}/transcript?format=txt&variant=original"
+        )
+        assert original_txt.text == RESULT["text"] + "\n"
+        assert (
+            original_txt.headers["content-disposition"]
+            == 'inline; filename="clip.txt"'
+        )
+
+
+def test_translate_to_invalid_422(tmp_path, audio_bytes):
+    app = make_app(
+        tmp_path,
+        FakeClient(),
+        translator=FakeTranslator(),
+        TRANSLATION_MODEL="m",
+    )
+    with TestClient(app) as client:
+        response = upload(client, audio_bytes, translate_to="fr")
+    assert response.status_code == 422
+    assert "translate_to" in response.json()["detail"]
+
+
+def test_translate_to_without_configuration_returns_503(tmp_path, audio_bytes):
+    app = make_app(tmp_path, FakeClient())
+    with TestClient(app) as client:
+        response = upload(client, audio_bytes, translate_to="en")
+    assert response.status_code == 503
+    assert response.json()["detail"] == (
+        "translation is not configured (set TRANSLATION_MODEL)"
+    )
+    assert list((tmp_path / "jobs").iterdir()) == []
+
+
+def test_variant_without_translation_returns_409(tmp_path, audio_bytes):
+    app = make_app(tmp_path, FakeClient())
+    with TestClient(app) as client:
+        job_id = upload(client, audio_bytes).json()["id"]
+        wait_for_status(client, job_id, "completed")
+
+        translated = client.get(
+            f"/v1/transcriptions/{job_id}/transcript"
+            "?format=srt&variant=translation"
+        )
+        assert translated.status_code == 409
+        assert translated.json()["detail"] == (
+            "no translation was requested for this job"
+        )
+
+        invalid = client.get(
+            f"/v1/transcriptions/{job_id}/transcript?variant=bogus"
+        )
+        assert invalid.status_code == 422
+        assert "variant" in invalid.json()["detail"]
+
+
+def test_translation_failure_keeps_job_completed(tmp_path, audio_bytes):
+    app = make_app(
+        tmp_path,
+        FakeClient(),
+        translator=FakeTranslator(fail=True),
+        TRANSLATION_MODEL="m",
+    )
+    with TestClient(app) as client:
+        response = upload(client, audio_bytes, translate_to="en")
+        assert response.status_code == 202, response.text
+        job_id = response.json()["id"]
+
+        completed = wait_for_status(client, job_id, "completed")
+        result = completed["result"]
+        assert result["translation_error"] == "llm down"
+        assert "translation failed: llm down" in result["warnings"]
+        assert "translation" not in result
+
+        translated = client.get(
+            f"/v1/transcriptions/{job_id}/transcript"
+            "?format=srt&variant=translation"
+        )
+        assert translated.status_code == 409
+        assert translated.json()["detail"] == "llm down"

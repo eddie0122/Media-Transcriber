@@ -1,0 +1,129 @@
+<div id="MediaTranscriberConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select,emby-checkbox">
+    <div data-role="content">
+        <div class="content-primary">
+            <form id="MediaTranscriberConfigForm">
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="ApiUrl">API URL</label>
+                    <input id="ApiUrl" name="ApiUrl" type="text" is="emby-input" />
+                    <div class="fieldDescription">Address of the Media Transcriber API, e.g. http://192.168.0.119:3562</div>
+                </div>
+
+                <div class="selectContainer">
+                    <label class="selectLabel" for="TranscriptMode">Transcript mode</label>
+                    <select id="TranscriptMode" name="TranscriptMode" is="emby-select">
+                        <option value="verbatim">verbatim</option>
+                        <option value="clean">clean</option>
+                    </select>
+                    <div class="fieldDescription">verbatim keeps filler words; clean removes them.</div>
+                </div>
+
+                <div class="selectContainer">
+                    <label class="selectLabel" for="TranslationLayout">Translation layout</label>
+                    <select id="TranslationLayout" name="TranslationLayout" is="emby-select">
+                        <option value="translation">Translation only</option>
+                        <option value="bilingual">Translation + original</option>
+                    </select>
+                    <div class="fieldDescription">Layout of AI translation subtitles: translated text only, or each translated line followed by the original line.</div>
+                </div>
+
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="JobTimeoutMinutes">Job timeout (minutes)</label>
+                    <input id="JobTimeoutMinutes" name="JobTimeoutMinutes" type="number" min="1" step="1" is="emby-input" />
+                    <div class="fieldDescription">Total limit for extraction, upload, transcription and download.</div>
+                </div>
+
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="PollIntervalSeconds">Poll interval (seconds)</label>
+                    <input id="PollIntervalSeconds" name="PollIntervalSeconds" type="number" min="1" step="1" is="emby-input" />
+                    <div class="fieldDescription">How often to ask the API whether the job is finished.</div>
+                </div>
+
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="WordTimestamps" name="WordTimestamps" type="checkbox" is="emby-checkbox" />
+                        <span>Word timestamps</span>
+                    </label>
+                    <div class="fieldDescription">Ask the API for word-level timestamps.</div>
+                </div>
+
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="AllowAutomatedSearch" name="AllowAutomatedSearch" type="checkbox" is="emby-checkbox" />
+                        <span>Allow automated search</span>
+                    </label>
+                    <div class="fieldDescription">When disabled, Jellyfin's scheduled "Download missing subtitles" task never starts transcriptions.</div>
+                </div>
+
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="ShowAllSourceLanguages" name="ShowAllSourceLanguages" type="checkbox" is="emby-checkbox" />
+                        <span>Offer every source language in subtitle search</span>
+                    </label>
+                    <div class="fieldDescription">Off: only the languages of the audio tracks, plus auto.</div>
+                </div>
+
+                <div class="checkboxContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="DeleteJobAfterDownload" name="DeleteJobAfterDownload" type="checkbox" is="emby-checkbox" />
+                        <span>Delete job after download</span>
+                    </label>
+                    <div class="fieldDescription">Remove the finished job from the API after the SRT has been downloaded.</div>
+                </div>
+
+                <div>
+                    <button is="emby-button" type="submit" class="raised button-submit block">
+                        <span>Save</span>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        var MediaTranscriberConfig = {
+            pluginUniqueId: 'b29aba95-1ba7-4a01-aa64-bbf0bac84fc6'
+        };
+
+        document.querySelector('#MediaTranscriberConfigPage').addEventListener('pageshow', function () {
+            var page = this;
+            Dashboard.showLoadingMsg();
+
+            ApiClient.getPluginConfiguration(MediaTranscriberConfig.pluginUniqueId).then(function (config) {
+                page.querySelector('#ApiUrl').value = config.ApiUrl || '';
+                page.querySelector('#TranscriptMode').value = config.TranscriptMode || 'verbatim';
+                page.querySelector('#TranslationLayout').value = config.TranslationLayout || 'translation';
+                page.querySelector('#WordTimestamps').checked = !!config.WordTimestamps;
+                page.querySelector('#AllowAutomatedSearch').checked = !!config.AllowAutomatedSearch;
+                page.querySelector('#ShowAllSourceLanguages').checked = !!config.ShowAllSourceLanguages;
+                page.querySelector('#DeleteJobAfterDownload').checked = !!config.DeleteJobAfterDownload;
+                page.querySelector('#JobTimeoutMinutes').value = config.JobTimeoutMinutes;
+                page.querySelector('#PollIntervalSeconds').value = config.PollIntervalSeconds;
+                Dashboard.hideLoadingMsg();
+            });
+        });
+
+        document.querySelector('#MediaTranscriberConfigForm').addEventListener('submit', function (e) {
+            var form = this;
+            Dashboard.showLoadingMsg();
+
+            ApiClient.getPluginConfiguration(MediaTranscriberConfig.pluginUniqueId).then(function (config) {
+                config.ApiUrl = form.querySelector('#ApiUrl').value.trim();
+                config.TranscriptMode = form.querySelector('#TranscriptMode').value;
+                config.TranslationLayout = form.querySelector('#TranslationLayout').value;
+                config.WordTimestamps = form.querySelector('#WordTimestamps').checked;
+                config.AllowAutomatedSearch = form.querySelector('#AllowAutomatedSearch').checked;
+                config.ShowAllSourceLanguages = form.querySelector('#ShowAllSourceLanguages').checked;
+                config.DeleteJobAfterDownload = form.querySelector('#DeleteJobAfterDownload').checked;
+                config.JobTimeoutMinutes = parseInt(form.querySelector('#JobTimeoutMinutes').value, 10) || 360;
+                config.PollIntervalSeconds = parseInt(form.querySelector('#PollIntervalSeconds').value, 10) || 5;
+
+                ApiClient.updatePluginConfiguration(MediaTranscriberConfig.pluginUniqueId, config).then(function (result) {
+                    Dashboard.processPluginConfigurationUpdateResult(result);
+                });
+            });
+
+            e.preventDefault();
+            return false;
+        });
+    </script>
+</div>

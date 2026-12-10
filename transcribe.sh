@@ -5,8 +5,14 @@
 #
 # Usage: ./transcribe.sh [options] <file> [<file> ...]
 #
+# Settings are read from $ROOT/.env (see .env.example); real environment
+# variables win over the file.
+#
 # Environment overrides:
-#   API_URL             default http://localhost:8000
+#   API_URL             full API URL; wins over API_BASE_URL/API_PORT
+#   API_BASE_URL        scheme and host clients use, default http://localhost
+#   API_PORT            API port, default 8000 (also the Docker host port);
+#                       API_BASE_URL + API_PORT default to http://localhost:8000
 #   INFERENCE_URL       default http://localhost:8765
 #   TRANSCRIBE_TIMEOUT  per-file timeout in seconds, default 3600
 #   START_TIMEOUT       service start timeout in seconds
@@ -15,7 +21,11 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")" && pwd)
 
-API_URL=${API_URL:-http://localhost:8000}
+# shellcheck source=scripts/load_env.sh
+. "$ROOT/scripts/load_env.sh"
+load_env_file "$ROOT/.env"
+resolve_api_url || exit 2
+
 INFERENCE_URL=${INFERENCE_URL:-http://localhost:8765}
 TRANSCRIBE_TIMEOUT=${TRANSCRIBE_TIMEOUT:-3600}
 INFERENCE_START_TIMEOUT=${START_TIMEOUT:-900}
@@ -24,6 +34,9 @@ LOG_DIR="$ROOT/logs"
 PID_FILE="$LOG_DIR/inference.pid"
 
 LANGUAGE=auto
+TRANSLATE_TO=""
+BILINGUAL=0
+VARIANT=""
 FORMATS_IN=txt,srt
 FORMATS=""
 FORMATS_LIST=""
@@ -63,6 +76,8 @@ Options:
   -m, --mode MODE       verbatim | clean             (default: verbatim)
       --no-timestamps   skip word timestamps (srt/vtt fall back to ~35 s segments)
   -p, --print           also print the text transcript to stdout
+  -t, --translate LANG  also save a translation: ko, en, ja or zh
+      --bilingual       write the translation and the original line together
       --no-start        fail instead of starting services that are down
       --stop            stop the inference service and the Docker API, then exit
   -h, --help            show this help
@@ -70,6 +85,7 @@ Options:
 Examples:
   ./transcribe.sh media/meeting_korean.mp4
   ./transcribe.sh -l ko -f all -o out meeting.mp4 interview.m4a
+  ./transcribe.sh -l en -t ko movie.mp4   # also writes movie.ko.srt
   ./transcribe.sh --stop
 EOF
 }
@@ -317,18 +333,27 @@ transcribe_file() {
   local base stem candidate n job_id http_code status last_status
   local job_start elapsed wall wall_start media_duration processing job_error
   local ok=1 fmt target
+  local translation_language="" translation_error="" print_url
 
-  echo "▶ $path (language=$LANGUAGE)"
+  if [ -n "$TRANSLATE_TO" ]; then
+    echo "▶ $path (language=$LANGUAGE) → $TRANSLATE_TO"
+  else
+    echo "▶ $path (language=$LANGUAGE)"
+  fi
   wall_start=$(date +%s)
 
   # curl treats ',' and ';' inside an @filename specially; the embedded double
-  # quotes make it take the whole path literally.
-  if ! http_code=$(curl -sS --max-time 600 -o "$TMP_RESP" -w '%{http_code}' \
-      -X POST "$API_URL/v1/transcriptions" \
-      -F "file=@\"$path\"" \
-      --form-string "language=$LANGUAGE" \
-      --form-string "transcript_mode=$MODE" \
-      --form-string "word_timestamps=$WORD_TIMESTAMPS"); then
+  # quotes make it take the whole path literally. The form fields go through
+  # "$@" so the translation field is only sent when it is set.
+  set -- -X POST "$API_URL/v1/transcriptions" \
+    -F "file=@\"$path\"" \
+    --form-string "language=$LANGUAGE" \
+    --form-string "transcript_mode=$MODE" \
+    --form-string "word_timestamps=$WORD_TIMESTAMPS"
+  if [ -n "$TRANSLATE_TO" ]; then
+    set -- "$@" --form-string "translate_to=$TRANSLATE_TO"
+  fi
+  if ! http_code=$(curl -sS --max-time 600 -o "$TMP_RESP" -w '%{http_code}' "$@"); then
     echo "  ✗ upload failed: could not reach $API_URL" >&2
     return 1
   fi
@@ -436,6 +461,36 @@ transcribe_file() {
     fi
   done
 
+  if [ -n "$TRANSLATE_TO" ]; then
+    translation_language=$(json_field translation.language < "$TMP_JSON" 2>/dev/null || true)
+    if [ -z "$translation_language" ]; then
+      translation_error=$(json_field translation_error < "$TMP_JSON" 2>/dev/null || true)
+      echo "  ! no translation: ${translation_error:-unknown reason}" >&2
+    else
+      for fmt in $FORMATS_LIST; do
+        case "$fmt" in
+          json) continue ;;
+        esac
+        target="$OUTPUT_DIR/$candidate.$TRANSLATE_TO.$fmt"
+        if curl -fsS --max-time 120 \
+            "$API_URL/v1/transcriptions/$job_id/transcript?format=$fmt&variant=$VARIANT" \
+            -o "$target" 2>/dev/null; then
+          if [ -s "$target" ]; then
+            echo "  ✓ wrote $target"
+          else
+            rm -f "$target"
+            echo "  ✗ the $fmt translation is empty" >&2
+            ok=0
+          fi
+        else
+          rm -f "$target"
+          echo "  ✗ could not download the $fmt translation" >&2
+          ok=0
+        fi
+      done
+    fi
+  fi
+
   wall=$(( $(date +%s) - wall_start ))
   python3 -c '
 import sys
@@ -454,9 +509,11 @@ print(f"  done in {wall}s (media {media:.1f}s, {rtf:.2f}x real time)")
   fi
 
   if [ "$PRINT_TEXT" -eq 1 ]; then
-    if curl -fsS --max-time 120 \
-        "$API_URL/v1/transcriptions/$job_id/transcript?format=txt" \
-        -o "$TMP_TXT" 2>/dev/null; then
+    print_url="$API_URL/v1/transcriptions/$job_id/transcript?format=txt"
+    if [ -n "$TRANSLATE_TO" ] && [ -n "$translation_language" ]; then
+      print_url="$print_url&variant=$VARIANT"
+    fi
+    if curl -fsS --max-time 120 "$print_url" -o "$TMP_TXT" 2>/dev/null; then
       echo
       cat "$TMP_TXT"
       echo
@@ -499,6 +556,22 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || fail_usage "$1 requires a value"
       MODE=$2
       shift 2
+      ;;
+    -t | --translate)
+      [ "$#" -ge 2 ] || fail_usage "$1 requires a value"
+      TRANSLATE_TO=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')
+      case "$TRANSLATE_TO" in
+        ko | en | ja | zh) ;;
+        *)
+          echo "error: invalid translation language '$TRANSLATE_TO' (use ko, en, ja or zh)" >&2
+          exit 2
+          ;;
+      esac
+      shift 2
+      ;;
+    --bilingual)
+      BILINGUAL=1
+      shift
       ;;
     --no-timestamps)
       WORD_TIMESTAMPS=false
@@ -550,6 +623,15 @@ case "$MODE" in
     exit 2
     ;;
 esac
+
+if [ "$BILINGUAL" -eq 1 ]; then
+  if [ -z "$TRANSLATE_TO" ]; then
+    fail_usage "--bilingual requires --translate"
+  fi
+  VARIANT=bilingual
+elif [ -n "$TRANSLATE_TO" ]; then
+  VARIANT=translation
+fi
 
 FORMATS_RAW=$(printf '%s' "$FORMATS_IN" | tr '[:upper:]' '[:lower:]')
 old_ifs=$IFS
