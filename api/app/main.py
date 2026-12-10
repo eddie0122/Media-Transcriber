@@ -1,0 +1,301 @@
+"""FastAPI app factory and HTTP routes for the API gateway."""
+
+from __future__ import annotations
+
+import logging
+import re
+import shutil
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
+
+from .config import Settings, load_settings
+from .formats import build_cues, to_srt, to_txt, to_vtt
+from .inference_client import InferenceClient
+from .media import MediaError, probe
+from .store import JobStore
+from .worker import Worker
+
+logger = logging.getLogger("app.main")
+
+UPLOAD_CHUNK_SIZE = 1024 * 1024
+LANGUAGES = {"ko", "en", "ja", "zh", "auto"}
+TRANSCRIPT_MODES = {"verbatim", "clean"}
+TRANSCRIPT_FORMATS = ("json", "txt", "srt", "vtt")
+
+_EXTENSION_RE = re.compile(r"[A-Za-z0-9]{1,8}")
+
+
+def _job_payload(job: dict[str, Any], include_result: bool = False) -> dict[str, Any]:
+    payload = {
+        "id": job["id"],
+        "status": job["status"],
+        "filename": job["filename"],
+        "language": job["language"],
+        "transcript_mode": job["transcript_mode"],
+        "word_timestamps": bool(job["word_timestamps"]),
+        "media_duration": job["media_duration"],
+        "created_at": job["created_at"],
+        "started_at": job["started_at"],
+        "completed_at": job["completed_at"],
+        "error": job["error"],
+    }
+    if include_result and job["status"] == "completed":
+        payload["result"] = job.get("result")
+    return payload
+
+
+def _safe_extension(filename: str | None) -> str:
+    suffix = Path(filename or "").suffix
+    extension = suffix[1:] if suffix.startswith(".") else suffix
+    if _EXTENSION_RE.fullmatch(extension):
+        return "." + extension.lower()
+    return ".bin"
+
+
+def _ascii_filename(name: str) -> str:
+    cleaned = "".join(
+        char if 32 <= ord(char) < 127 else "_" for char in name
+    )
+    return cleaned.replace('"', "_").replace("\\", "_") or "transcript"
+
+
+def _content_disposition(filename: str | None, extension: str) -> str:
+    stem = Path(filename or "transcript").stem or "transcript"
+    full_name = f"{stem}.{extension}"
+    if full_name.isascii() and all(32 <= ord(char) < 127 for char in full_name):
+        return f'inline; filename="{_ascii_filename(full_name)}"'
+    fallback = _ascii_filename(
+        re.sub(r"[^A-Za-z0-9._-]", "_", full_name)
+        or f"transcript.{extension}"
+    )
+    encoded = quote(full_name, safe="")
+    return f"inline; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
+
+
+def _media_type_for(fmt: str) -> str:
+    return {
+        "txt": "text/plain; charset=utf-8",
+        "srt": "application/x-subrip; charset=utf-8",
+        "vtt": "text/vtt; charset=utf-8",
+    }[fmt]
+
+
+def create_app(
+    settings: Settings | None = None, client: InferenceClient | None = None
+) -> FastAPI:
+    settings = settings or load_settings()
+    inference = client if client is not None else InferenceClient(
+        settings.inference_url, settings.inference_timeout_s
+    )
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        settings.data_dir.mkdir(parents=True, exist_ok=True)
+        (settings.data_dir / "jobs").mkdir(parents=True, exist_ok=True)
+        store = JobStore(settings.data_dir)
+        requeued = store.requeue_interrupted()
+        if requeued:
+            logger.info("requeued %d interrupted job(s)", requeued)
+        worker = Worker(store, inference, settings)
+        application.state.store = store
+        application.state.worker = worker
+        application.state.settings = settings
+        application.state.client = inference
+        worker.start()
+        try:
+            yield
+        finally:
+            await worker.stop()
+            store.close()
+
+    api = FastAPI(
+        title="Media Transcriber API",
+        version="1.0.0",
+        lifespan=lifespan,
+    )
+    api.state.settings = settings
+    api.state.client = inference
+
+    @api.get("/health")
+    async def health() -> dict[str, Any]:
+        try:
+            info = await inference.health()
+        except Exception as exc:  # degraded, not an API failure
+            return {"status": "degraded", "inference": {"error": str(exc)}}
+        return {"status": "ok", "inference": info}
+
+    @api.post("/v1/transcriptions", status_code=202)
+    async def create_transcription(
+        request: Request,
+        file: UploadFile = File(...),
+        language: str = Form("auto"),
+        transcript_mode: str = Form("verbatim"),
+        word_timestamps: bool = Form(True),
+    ) -> JSONResponse:
+        if language not in LANGUAGES:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "language must be one of: "
+                    + ", ".join(sorted(LANGUAGES))
+                ),
+            )
+        if transcript_mode not in TRANSCRIPT_MODES:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "transcript_mode must be one of: "
+                    + ", ".join(sorted(TRANSCRIPT_MODES))
+                ),
+            )
+
+        store: JobStore = request.app.state.store
+        worker: Worker = request.app.state.worker
+        job_id = uuid.uuid4().hex
+        job_dir = settings.data_dir / "jobs" / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+        destination = job_dir / f"source{_safe_extension(file.filename)}"
+        max_bytes = settings.max_upload_mb * 1024 * 1024
+        size = 0
+
+        try:
+            try:
+                with destination.open("wb") as handle:
+                    while True:
+                        chunk = await file.read(UPLOAD_CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        if size > max_bytes:
+                            raise HTTPException(
+                                status_code=413,
+                                detail=(
+                                    "file exceeds the maximum upload size of "
+                                    f"{settings.max_upload_mb} MB"
+                                ),
+                            )
+                        handle.write(chunk)
+            finally:
+                await file.close()
+        except HTTPException:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
+        except Exception:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
+
+        try:
+            media_info = await probe(destination, settings.ffmpeg_timeout_s)
+        except MediaError as exc:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise HTTPException(
+                status_code=400, detail=f"invalid media file: {exc}"
+            ) from exc
+
+        if not media_info["has_audio"]:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise HTTPException(
+                status_code=400, detail="file has no audio stream"
+            )
+
+        job = store.create(
+            filename=file.filename or destination.name,
+            language=language,
+            transcript_mode=transcript_mode,
+            word_timestamps=word_timestamps,
+            media_duration=media_info["duration"],
+            job_id=job_id,
+        )
+        worker.wake()
+        return JSONResponse(_job_payload(job), status_code=202)
+
+    @api.get("/v1/transcriptions")
+    async def list_transcriptions(
+        request: Request,
+        limit: int = Query(50, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+    ) -> dict[str, Any]:
+        store: JobStore = request.app.state.store
+        jobs = store.list(limit=limit, offset=offset)
+        return {"items": [_job_payload(job) for job in jobs]}
+
+    @api.get("/v1/transcriptions/{job_id}")
+    async def get_transcription(
+        job_id: str, request: Request
+    ) -> dict[str, Any]:
+        store: JobStore = request.app.state.store
+        job = store.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        return _job_payload(job, include_result=True)
+
+    @api.get("/v1/transcriptions/{job_id}/transcript")
+    async def get_transcript(
+        job_id: str,
+        request: Request,
+        format: str = Query("json"),
+    ) -> Response:
+        if format not in TRANSCRIPT_FORMATS:
+            raise HTTPException(
+                status_code=422,
+                detail="format must be one of: " + ", ".join(TRANSCRIPT_FORMATS),
+            )
+        store: JobStore = request.app.state.store
+        job = store.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        if job["status"] != "completed":
+            raise HTTPException(
+                status_code=409, detail=f"job is {job['status']}"
+            )
+        result = job.get("result")
+        if result is None:
+            raise HTTPException(
+                status_code=500, detail="transcript result is missing"
+            )
+
+        headers = {
+            "Content-Disposition": _content_disposition(
+                job["filename"], format
+            )
+        }
+        if format == "json":
+            return JSONResponse(result, headers=headers)
+        if format == "txt":
+            return Response(
+                content=to_txt(result),
+                media_type=_media_type_for("txt"),
+                headers=headers,
+            )
+        cues = build_cues(result)
+        body = to_srt(cues) if format == "srt" else to_vtt(cues)
+        return Response(
+            content=body,
+            media_type=_media_type_for(format),
+            headers=headers,
+        )
+
+    @api.delete("/v1/transcriptions/{job_id}", status_code=204)
+    async def delete_transcription(job_id: str, request: Request) -> Response:
+        store: JobStore = request.app.state.store
+        job = store.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        if job["status"] == "processing":
+            raise HTTPException(
+                status_code=409, detail="job is processing"
+            )
+        shutil.rmtree(settings.data_dir / "jobs" / job_id, ignore_errors=True)
+        store.delete(job_id)
+        return Response(status_code=204)
+
+    return api
+
+
+app = create_app()

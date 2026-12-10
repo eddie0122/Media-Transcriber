@@ -1,0 +1,10 @@
+services:
+  api:
+    build: ./api
+    ports: ["8000:8000"]
+    environment:
+      INFERENCE_URL: ${INFERENCE_URL:-http://host.docker.internal:8765}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-2048}
+    volumes: ["./data:/data"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    restart: unless-stopped

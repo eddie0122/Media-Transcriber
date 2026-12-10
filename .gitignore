@@ -1,0 +1,17 @@
+# Runtime data and generated transcripts
+data/
+out/
+transcripts/
+logs/
+
+# Python virtualenvs and caches
+**/.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# OS files
+.DS_Store
+
+# Sample media must not be committed
+media/*.mp4
