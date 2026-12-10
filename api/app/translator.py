@@ -187,14 +187,23 @@ class Translator:
 
 
 def _system_prompt(source: str, target: str, count: int) -> str:
-    source_name = (
-        None if source == "auto" else LANGUAGE_NAMES.get(source)
-    ) or "the original language"
     target_name = LANGUAGE_NAMES.get(target, target)
+    if source in LANGUAGE_NAMES:
+        instruction = (
+            f"Translate each subtitle line from {LANGUAGE_NAMES[source]} "
+            f"into {target_name}. "
+        )
+    else:
+        instruction = (
+            "The lines may be in different languages (for example Korean, "
+            "English, Japanese or Chinese, sometimes mixed within one video). "
+            f"Translate each line into {target_name}. "
+            f"If a line is already in {target_name}, return it unchanged. "
+        )
     return (
         "You are a professional subtitle translator. "
-        f"Translate each subtitle line from {source_name} into {target_name}. "
-        "Keep the meaning natural and concise for subtitles. "
+        + instruction
+        + "Keep the meaning natural and concise for subtitles. "
         "Do not merge, split, reorder or skip lines. "
         "Reply with ONLY a JSON array of strings with exactly "
         f"{count} items, one per input line, in the same order."

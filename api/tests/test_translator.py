@@ -43,6 +43,11 @@ def echo(request: httpx.Request) -> httpx.Response:
     )
 
 
+def system_message(request: httpx.Request) -> str:
+    payload = json.loads(request.content)
+    return payload["messages"][0]["content"]
+
+
 def sequence(*responses):
     queue = list(responses)
 
@@ -75,6 +80,28 @@ async def test_batches_and_carries_three_context_lines():
     )
     context = second_user.split("\n\nTranslate these", 1)[0]
     assert context.splitlines()[1:] == lines[22:25]
+
+
+@respx.mock
+async def test_auto_source_prompt_handles_mixed_languages():
+    route = respx.post(URL).mock(side_effect=echo)
+
+    await Translator(BASE, "model").translate_lines(["hi"], "auto", "ko")
+
+    system = system_message(route.calls.last.request)
+    assert "may be in different languages" in system
+    assert "return it unchanged" in system
+
+
+@respx.mock
+async def test_known_source_prompt_names_languages():
+    route = respx.post(URL).mock(side_effect=echo)
+
+    await Translator(BASE, "model").translate_lines(["hi"], "en", "ko")
+
+    system = system_message(route.calls.last.request)
+    assert "from English into Korean" in system
+    assert "different languages" not in system
 
 
 def test_parse_array_handles_fences_and_think_blocks():
