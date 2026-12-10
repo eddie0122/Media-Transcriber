@@ -43,9 +43,9 @@ The autostart agent is `~/Library/LaunchAgents/com.mediatranscriber.boot.plist`
 and logs to `logs/boot.log`. The matching Make targets are `make start`,
 `make stop` and `make status`.
 
-Timeouts are set through the environment: `START_TIMEOUT` (inference start,
-default 900 s), `API_START_TIMEOUT` (180 s) and `DOCKER_START_TIMEOUT`
-(120 s).
+Timeouts come from the environment: `START_TIMEOUT` overrides both the
+inference wait (default 900 s) and the API wait (default 180 s), and
+`DOCKER_START_TIMEOUT` sets the wait for the Docker engine (default 120 s).
 
 ## Running the services manually
 
